@@ -1,7 +1,5 @@
 # Личный бюджет — прототип
 
-[![Quality and metrics](https://github.com/DedMoroz1509/KPO/actions/workflows/quality.yml/badge.svg)](https://github.com/DedMoroz1509/KPO/actions/workflows/quality.yml)
-
 Работающий прототип для курсового проекта и лабораторной работы № 6: React + Vite, Django, SQLite.
 
 ## Что уже работает
