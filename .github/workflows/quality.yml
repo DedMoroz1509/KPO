@@ -1,0 +1,106 @@
+name: Quality and metrics
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["stage-*", "v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Название завершённого этапа (например, M4)"
+        required: false
+        default: continuous
+
+permissions:
+  contents: read
+
+jobs:
+  commit-check:
+    name: commit-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check Conventional Commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python scripts/check_commits.py --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  quality:
+    name: quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Start timing
+        run: mkdir -p reports && date +%s > reports/started_at.txt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Python dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Python lint
+        if: always()
+        run: ruff check backend scripts --output-format json --output-file reports/ruff.json
+      - name: Python format
+        if: always()
+        run: ruff format --check backend scripts
+      - name: Frontend lint
+        if: always()
+        working-directory: frontend
+        run: npx --no-install eslint . --format json --output-file ../reports/eslint.json
+      - name: Frontend format
+        if: always()
+        working-directory: frontend
+        run: npm run format:check
+      - name: Backend unit and integration tests with coverage
+        id: backend_tests
+        if: always()
+        run: python -m pytest --junitxml=reports/junit.xml --cov=budget --cov-branch --cov-report=xml:reports/coverage.xml --cov-report=json:reports/coverage.json
+      - name: Frontend render test
+        id: frontend_tests
+        if: always()
+        working-directory: frontend
+        run: npm run test:render
+      - name: Cyclomatic complexity
+        if: always()
+        run: radon cc backend/budget --exclude '*migrations*' -j > reports/radon.json
+      - name: Build frontend
+        id: build
+        if: always() && steps.backend_tests.outcome == 'success' && steps.frontend_tests.outcome == 'success'
+        working-directory: frontend
+        run: npm run build
+      - name: Collect metrics
+        if: always()
+        env:
+          STAGE_NAME: ${{ inputs.stage || github.ref_name }}
+        run: python scripts/collect_metrics.py
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-reports-${{ github.run_id }}
+          path: reports/
+          if-no-files-found: warn
+      - name: Upload build
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-build-${{ github.run_id }}
+          path: frontend/dist/
+          if-no-files-found: error
