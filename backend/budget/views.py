@@ -1,0 +1,310 @@
+import json
+from datetime import date
+from decimal import Decimal
+from functools import wraps
+
+from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
+from django.db.models import Q, Sum
+from django.http import HttpResponseNotAllowed, JsonResponse
+from django.middleware.csrf import get_token
+from django.views.decorators.csrf import ensure_csrf_cookie
+
+from .domain import parse_positive_amount
+from .models import Category, Transaction
+
+DEFAULT_CATEGORIES = [
+    ("Зарплата", "income", "#30B88D"),
+    ("Подработка", "income", "#61B69D"),
+    ("Продукты", "expense", "#8B7EF5"),
+    ("Транспорт", "expense", "#FFB36B"),
+    ("Жильё", "expense", "#62A6F5"),
+    ("Покупки", "expense", "#F47E9D"),
+    ("Развлечения", "expense", "#79B7A8"),
+    ("Другое", "expense", "#A1A7B3"),
+]
+
+
+def payload(request):
+    try:
+        value = json.loads(request.body)
+        return value if isinstance(value, dict) else None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+
+
+def error(message, status=400):
+    return JsonResponse({"error": message}, status=status)
+
+
+def only_authenticated(view):
+    @wraps(view)
+    def wrapped(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return error("Войдите в аккаунт.", 401)
+        return view(request, *args, **kwargs)
+
+    return wrapped
+
+
+def user_json(user):
+    return {"id": user.id, "name": user.first_name or user.email, "email": user.email}
+
+
+def ensure_categories():
+    for name, kind, color in DEFAULT_CATEGORIES:
+        Category.objects.get_or_create(owner=None, name=name, kind=kind, defaults={"color": color})
+
+
+def category_json(item):
+    return {"id": item.id, "name": item.name, "kind": item.kind, "color": item.color}
+
+
+def transaction_json(item, is_reversed=False):
+    return {
+        "id": item.id,
+        "category_id": item.category_id,
+        "category": item.category.name,
+        "kind": item.category.kind,
+        "color": item.category.color,
+        "amount": str(item.amount),
+        "occurred_on": item.occurred_on.isoformat(),
+        "note": item.note,
+        "reverses_id": item.reverses_id,
+        "is_reversed": is_reversed,
+    }
+
+
+@ensure_csrf_cookie
+def bootstrap(request):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    return JsonResponse({"status": "ok", "csrf_token": get_token(request)})
+
+
+def csrf_failure(request, reason=""):
+    return error("Не удалось подтвердить сеанс формы. Обновите страницу и попробуйте снова.", 403)
+
+
+def register(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    name = str(data.get("name", "")).strip()
+    email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
+    if not name or len(name) > 60 or len(email) > 150:
+        return error("Укажите имя до 60 символов и адрес почты.")
+    try:
+        validate_email(email)
+    except ValidationError:
+        return error("Укажите корректный адрес почты.")
+    User = get_user_model()
+    if User.objects.filter(username__iexact=email).exists():
+        return error("Аккаунт с таким адресом уже существует.")
+    candidate = User(username=email, email=email, first_name=name)
+    try:
+        validate_password(password, candidate)
+    except ValidationError as exc:
+        return error(" ".join(exc.messages))
+    user = User.objects.create_user(username=email, email=email, first_name=name, password=password)
+    ensure_categories()
+    login(request, user)
+    return JsonResponse({"user": user_json(user)}, status=201)
+
+
+def sign_in(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
+    user = authenticate(request, username=email, password=password)
+    if user is None:
+        return error("Неверная почта или пароль.", 401)
+    login(request, user)
+    return JsonResponse({"user": user_json(user)})
+
+
+@only_authenticated
+def sign_out(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    logout(request)
+    return JsonResponse({"signed_out": True})
+
+
+@only_authenticated
+def me(request):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    return JsonResponse({"user": user_json(request.user)})
+
+
+@only_authenticated
+def categories(request):
+    if request.method == "GET":
+        ensure_categories()
+        items = Category.objects.filter(Q(owner__isnull=True) | Q(owner=request.user))
+        return JsonResponse({"categories": [category_json(item) for item in items]})
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    name = str(data.get("name", "")).strip()
+    kind = data.get("kind")
+    color = str(data.get("color", "#6C63FF"))
+    if not name or len(name) > 60 or kind not in (Category.INCOME, Category.EXPENSE):
+        return error("Укажите название до 60 символов и тип категории.")
+    if (
+        len(color) != 7
+        or color[0] != "#"
+        or any(c not in "0123456789abcdefABCDEF" for c in color[1:])
+    ):
+        return error("Некорректный цвет категории.")
+    if Category.objects.filter(
+        Q(owner__isnull=True) | Q(owner=request.user), name__iexact=name, kind=kind
+    ).exists():
+        return error("Такая категория уже существует.")
+    item = Category.objects.create(owner=request.user, name=name, kind=kind, color=color)
+    return JsonResponse({"category": category_json(item)}, status=201)
+
+
+@only_authenticated
+def transactions(request):
+    if request.method == "GET":
+        items = Transaction.objects.filter(owner=request.user).select_related("category")
+        month = request.GET.get("month")
+        if month:
+            try:
+                year, number = map(int, month.split("-"))
+                date(year, number, 1)
+            except (ValueError, TypeError):
+                return error("Месяц должен быть в формате ГГГГ-ММ.")
+            items = items.filter(occurred_on__year=year, occurred_on__month=number)
+        page = list(items[:500])
+        reversed_ids = set(
+            Transaction.objects.filter(
+                owner=request.user, reverses_id__in=[item.id for item in page]
+            ).values_list("reverses_id", flat=True)
+        )
+        return JsonResponse(
+            {"transactions": [transaction_json(item, item.id in reversed_ids) for item in page]}
+        )
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    try:
+        category = Category.objects.get(
+            Q(owner__isnull=True) | Q(owner=request.user), pk=data.get("category_id")
+        )
+        amount = parse_positive_amount(data.get("amount"))
+        occurred_on = date.fromisoformat(str(data.get("occurred_on", "")))
+    except (Category.DoesNotExist, ValueError, TypeError, OverflowError):
+        return error("Проверьте категорию, сумму и дату.")
+    note = str(data.get("note", "")).strip()
+    if len(note) > 160:
+        return error(
+            "Укажите положительную сумму с точностью до копеек и примечание до 160 символов."
+        )
+    item = Transaction.objects.create(
+        owner=request.user, category=category, amount=amount, occurred_on=occurred_on, note=note
+    )
+    return JsonResponse({"transaction": transaction_json(item)}, status=201)
+
+
+@only_authenticated
+def reverse_transaction(request, pk):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    original = (
+        Transaction.objects.filter(pk=pk, owner=request.user).select_related("category").first()
+    )
+    if original is None:
+        return error("Операция не найдена.", 404)
+    if original.reverses_id is not None or Transaction.objects.filter(reverses=original).exists():
+        return error("Эта операция уже отменена или является корректировкой.", 409)
+    opposite_kind = (
+        Category.INCOME if original.category.kind == Category.EXPENSE else Category.EXPENSE
+    )
+    correction_category, _ = Category.objects.get_or_create(
+        owner=None, name="Корректировка", kind=opposite_kind, defaults={"color": "#9AA2B4"}
+    )
+    note = f"Отмена операции #{original.id}: {original.note or original.category.name}"[:160]
+    try:
+        with transaction.atomic():
+            correction = Transaction.objects.create(
+                owner=request.user,
+                category=correction_category,
+                amount=original.amount,
+                occurred_on=max(original.occurred_on, date.today()),
+                note=note,
+                reverses=original,
+            )
+    except IntegrityError:
+        return error("Эта операция уже отменена.", 409)
+    return JsonResponse(
+        {"transaction": transaction_json(correction), "reversed_id": original.id}, status=201
+    )
+
+
+@only_authenticated
+def summary(request):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    month = request.GET.get("month", date.today().strftime("%Y-%m"))
+    try:
+        year, number = map(int, month.split("-"))
+        date(year, number, 1)
+    except (ValueError, TypeError):
+        return error("Месяц должен быть в формате ГГГГ-ММ.")
+    items = Transaction.objects.filter(
+        owner=request.user, occurred_on__year=year, occurred_on__month=number
+    )
+    income = items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    expense = items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    breakdown = list(
+        items.filter(category__kind=Category.EXPENSE)
+        .values("category__name", "category__color")
+        .annotate(total=Sum("amount"))
+        .order_by("-total")
+    )
+    all_items = Transaction.objects.filter(owner=request.user, occurred_on__lte=date.today())
+    all_income = all_items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    all_expense = all_items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    return JsonResponse(
+        {
+            "month": month,
+            "income": str(income),
+            "expense": str(expense),
+            "balance": str(income - expense),
+            "current_balance": str(all_income - all_expense),
+            "count": items.count(),
+            "breakdown": [
+                {
+                    "name": row["category__name"],
+                    "color": row["category__color"],
+                    "total": str(row["total"]),
+                }
+                for row in breakdown
+            ],
+        }
+    )

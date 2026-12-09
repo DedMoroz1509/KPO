@@ -1,0 +1,2 @@
+#!/bin/sh
+python scripts/check_commits.py --message-file "$1"
