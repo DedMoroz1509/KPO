@@ -1,0 +1,892 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Wallet,
+  X,
+} from "lucide-react";
+import AuthPage from "./AuthPage.jsx";
+
+const rub = (value) =>
+  new Intl.NumberFormat("ru-RU", {
+    style: "currency",
+    currency: "RUB",
+    maximumFractionDigits: 2,
+  }).format(Number(value || 0));
+const fmtDate = (value) =>
+  new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" }).format(
+    new Date(`${value}T12:00:00`),
+  );
+const monthName = (value) =>
+  new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric" }).format(
+    new Date(`${value}-01T12:00:00`),
+  );
+const currentMonth = () => new Date().toLocaleDateString("sv-SE").slice(0, 7);
+const today = () => new Date().toLocaleDateString("sv-SE");
+let csrfToken = "";
+
+async function api(path, options = {}) {
+  const response = await fetch(`/api/${path}`, {
+    ...options,
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      ...(csrfToken ? { "X-CSRFToken": csrfToken } : {}),
+      ...options.headers,
+    },
+  });
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error(
+      `Сервер вернул неожиданный ответ (${response.status}). Проверьте, что Django запущен, затем обновите страницу.`,
+    );
+  }
+  const result = await response.json();
+  if (!response.ok)
+    throw new Error(result.error || "Не удалось выполнить запрос");
+  if (path === "bootstrap/") csrfToken = result.csrf_token || "";
+  return result;
+}
+
+function IconBadge({ kind, color }) {
+  return (
+    <span className="icon-badge" style={{ "--badge-color": color }}>
+      <span>
+        {kind === "income" ? (
+          <ArrowDownLeft size={17} />
+        ) : (
+          <ArrowUpRight size={17} />
+        )}
+      </span>
+    </span>
+  );
+}
+
+function MonthControl({ month, setMonth }) {
+  const change = (delta) => {
+    const [y, m] = month.split("-").map(Number);
+    const d = new Date(y, m - 1 + delta, 1);
+    setMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+  };
+  return (
+    <div className="month-control">
+      <button aria-label="Предыдущий месяц" onClick={() => change(-1)}>
+        <ChevronLeft size={18} />
+      </button>
+      <span>
+        <CalendarDays size={16} />
+        {monthName(month)}
+      </span>
+      <button aria-label="Следующий месяц" onClick={() => change(1)}>
+        <ChevronRight size={18} />
+      </button>
+    </div>
+  );
+}
+
+function StatCard({ title, value, icon: Icon, tone, note }) {
+  return (
+    <div className={`stat-card ${tone}`}>
+      <div className="stat-top">
+        <span>{title}</span>
+        <span className="stat-icon">
+          <Icon size={20} />
+        </span>
+      </div>
+      <strong>{rub(value)}</strong>
+      <small>{note}</small>
+    </div>
+  );
+}
+
+function Modal({ title, onClose, children }) {
+  return (
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <section
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <div className="modal-head">
+          <h2>{title}</h2>
+          <button
+            className="icon-button"
+            onClick={onClose}
+            aria-label="Закрыть"
+          >
+            <X size={20} />
+          </button>
+        </div>
+        {children}
+      </section>
+    </div>
+  );
+}
+
+export default function App() {
+  const [user, setUser] = useState(undefined);
+  useEffect(() => {
+    api("bootstrap/")
+      .then(() => api("auth/me/"))
+      .then((result) => setUser(result.user))
+      .catch(() => setUser(null));
+  }, []);
+  const authenticate = async (mode, values) => {
+    await api("bootstrap/");
+    const result = await api(
+      `auth/${mode === "register" ? "register" : "login"}/`,
+      { method: "POST", body: JSON.stringify(values) },
+    );
+    await api("bootstrap/");
+    setUser(result.user);
+  };
+  const signOut = async () => {
+    await api("auth/logout/", { method: "POST" });
+    setUser(null);
+  };
+  if (user === undefined)
+    return (
+      <div className="app-loading">
+        <Wallet size={28} /> Загружаем ваш бюджет…
+      </div>
+    );
+  if (!user) return <AuthPage onAuthenticate={authenticate} />;
+  return <BudgetApp user={user} onLogout={signOut} />;
+}
+
+function BudgetApp({ user, onLogout }) {
+  const [month, setMonth] = useState(currentMonth);
+  const [page, setPage] = useState("dashboard");
+  const [categories, setCategories] = useState([]);
+  const [transactions, setTransactions] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [modal, setModal] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [mobileNav, setMobileNav] = useState(false);
+  const [form, setForm] = useState({
+    kind: "expense",
+    category_id: "",
+    amount: "",
+    occurred_on: today(),
+    note: "",
+  });
+  const [categoryForm, setCategoryForm] = useState({
+    name: "",
+    kind: "expense",
+    color: "#8B7EF5",
+  });
+  const [saving, setSaving] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [c, t, s] = await Promise.all([
+        api("categories/"),
+        api(`transactions/?month=${month}`),
+        api(`summary/?month=${month}`),
+      ]);
+      setCategories(c.categories);
+      setTransactions(t.transactions);
+      setSummary(s);
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [month]);
+
+  useEffect(() => {
+    api("bootstrap/")
+      .then(refresh)
+      .catch((e) => {
+        setError(e.message);
+        setLoading(false);
+      });
+  }, [refresh]);
+
+  const filtered = useMemo(
+    () =>
+      transactions.filter(
+        (item) =>
+          (filter === "all" || item.kind === filter) &&
+          `${item.category} ${item.note}`
+            .toLowerCase()
+            .includes(search.toLowerCase()),
+      ),
+    [transactions, filter, search],
+  );
+  const expense = Number(summary?.expense || 0);
+  const chart = useMemo(() => {
+    const days = [0, 0, 0, 0, 0, 0, 0];
+    transactions
+      .filter((item) => item.kind === "expense")
+      .forEach((item) => {
+        const index = Math.min(
+          6,
+          Math.floor((Number(item.occurred_on.slice(-2)) - 1) / 5),
+        );
+        days[index] += Number(item.amount);
+      });
+    const max = Math.max(...days, 1);
+    return days.map((amount, index) => ({
+      amount,
+      height: Math.max(6, (amount / max) * 100),
+      label: `${index * 5 + 1}–${Math.min(index * 5 + 5, 31)}`,
+    }));
+  }, [transactions]);
+
+  const openTransaction = (kind = "expense") => {
+    const first = categories.find((c) => c.kind === kind);
+    const day = month === currentMonth() ? today().slice(-2) : "01";
+    setError("");
+    setForm({
+      kind,
+      category_id: first?.id || "",
+      amount: "",
+      occurred_on: `${month}-${day}`,
+      note: "",
+    });
+    setModal("transaction");
+  };
+  const saveTransaction = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await api("transactions/", {
+        method: "POST",
+        body: JSON.stringify(form),
+      });
+      setModal(null);
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const saveCategory = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await api("categories/", {
+        method: "POST",
+        body: JSON.stringify(categoryForm),
+      });
+      setModal(null);
+      setCategoryForm({ name: "", kind: "expense", color: "#8B7EF5" });
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const reverseTransaction = async (item) => {
+    const change =
+      item.occurred_on <= today()
+        ? Number(item.amount) * (item.kind === "expense" ? 1 : -1)
+        : 0;
+    const expected = Number(summary?.current_balance || 0) + change;
+    if (
+      !window.confirm(
+        `Отменить операцию? Исходная запись останется в истории, а сумма будет компенсирована отдельной корректировкой.\n\nТекущий остаток после отмены: ${rub(expected)}.`,
+      )
+    )
+      return;
+    try {
+      await api(`transactions/${item.id}/reverse/`, { method: "POST" });
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  const choosePage = (next) => {
+    setPage(next);
+    setMobileNav(false);
+  };
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
+        <div className="brand">
+          <div className="brand-mark">
+            <Wallet size={23} strokeWidth={2.2} />
+          </div>
+          <span>
+            balance<span className="brand-dot">.</span>
+          </span>
+        </div>
+        <div className="nav-group-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
+        <nav className="nav-list" aria-label="Разделы">
+          <button
+            className={page === "dashboard" ? "active" : ""}
+            onClick={() => choosePage("dashboard")}
+          >
+            <LayoutDashboard size={19} /> Обзор
+          </button>
+          <button
+            className={page === "transactions" ? "active" : ""}
+            onClick={() => choosePage("transactions")}
+          >
+            <ArrowLeftRight size={19} /> Операции
+          </button>
+          <button
+            className={page === "categories" ? "active" : ""}
+            onClick={() => choosePage("categories")}
+          >
+            <SlidersHorizontal size={19} /> Категории
+          </button>
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="help-card">
+            <CircleHelp size={21} />
+            <strong>Прототип проекта</strong>
+            <p>Учёт доходов и расходов в одном месте.</p>
+          </div>
+          <div className="profile">
+            <div className="avatar">{user.name.slice(0, 1).toUpperCase()}</div>
+            <div>
+              <strong>{user.name}</strong>
+              <small>{user.email}</small>
+            </div>
+            <ChevronDown size={16} />
+          </div>
+          <button className="logout-button" onClick={onLogout}>
+            <LogOut size={17} /> Выйти из аккаунта
+          </button>
+        </div>
+      </aside>
+      <main className="main">
+        <header className="topbar">
+          <button
+            className="mobile-menu icon-button"
+            aria-label="Открыть меню"
+            onClick={() => setMobileNav(!mobileNav)}
+          >
+            <Menu size={23} />
+          </button>
+          <div className="breadcrumb">
+            Личный бюджет <ChevronRight size={15} />{" "}
+            <strong>
+              {page === "dashboard"
+                ? "Обзор"
+                : page === "transactions"
+                  ? "Операции"
+                  : "Категории"}
+            </strong>
+          </div>
+          <div className="topbar-right">
+            <span className="live-dot" /> Данные сохранены локально{" "}
+            <div className="avatar avatar-small">
+              {user.name.slice(0, 1).toUpperCase()}
+            </div>
+          </div>
+        </header>
+        <div className="content">
+          <div className="page-heading">
+            <div>
+              <div className="eyebrow">ВАШИ ФИНАНСЫ ПОД КОНТРОЛЕМ</div>
+              <h1>
+                {page === "dashboard"
+                  ? "Обзор бюджета"
+                  : page === "transactions"
+                    ? "Операции"
+                    : "Категории"}
+              </h1>
+              <p>
+                {page === "dashboard"
+                  ? "Всё важное о ваших деньгах за выбранный месяц."
+                  : page === "transactions"
+                    ? "История доходов и расходов за выбранный месяц."
+                    : "Настройте категории для удобного учёта."}
+              </p>
+            </div>
+            <div className="heading-actions">
+              {page !== "categories" && (
+                <MonthControl month={month} setMonth={setMonth} />
+              )}
+              <button
+                className="primary-button"
+                onClick={() =>
+                  page === "categories"
+                    ? setModal("category")
+                    : openTransaction()
+                }
+              >
+                <Plus size={18} />
+                {page === "categories"
+                  ? "Новая категория"
+                  : "Добавить операцию"}
+              </button>
+            </div>
+          </div>
+          {error && (
+            <div className="error-banner" role="alert">
+              {error}
+              <button onClick={() => setError("")} aria-label="Скрыть">
+                <X size={16} />
+              </button>
+            </div>
+          )}
+          {loading ? (
+            <div className="loading">Загружаем данные…</div>
+          ) : page === "categories" ? (
+            <section className="panel categories-panel">
+              <div className="panel-heading">
+                <div>
+                  <h2>Все категории</h2>
+                  <p>{categories.length} категорий для учёта операций</p>
+                </div>
+              </div>
+              <div className="category-grid">
+                {categories.map((item) => (
+                  <div className="category-card" key={item.id}>
+                    <IconBadge kind={item.kind} color={item.color} />
+                    <div>
+                      <strong>{item.name}</strong>
+                      <small>
+                        {item.kind === "income" ? "Доход" : "Расход"}
+                      </small>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : (
+            <>
+              {page === "dashboard" && (
+                <>
+                  <div className="stats-grid">
+                    <StatCard
+                      title="Сейчас на счету"
+                      value={summary?.current_balance}
+                      icon={Wallet}
+                      tone="balance"
+                      note="Все операции по сегодняшний день"
+                    />
+                    <StatCard
+                      title="Доходы"
+                      value={summary?.income}
+                      icon={ArrowDownLeft}
+                      tone="income"
+                      note="Поступления за месяц"
+                    />
+                    <StatCard
+                      title="Расходы"
+                      value={summary?.expense}
+                      icon={ArrowUpRight}
+                      tone="expense"
+                      note="Траты за месяц"
+                    />
+                  </div>
+                  <div className="insights-grid">
+                    <section className="panel chart-panel">
+                      <div className="panel-heading">
+                        <div>
+                          <h2>Активность расходов</h2>
+                          <p>Как распределились траты в течение месяца</p>
+                        </div>
+                        <span className="subtle-pill">{monthName(month)}</span>
+                      </div>
+                      <div
+                        className="bar-chart"
+                        aria-label="Расходы по дням месяца"
+                      >
+                        {chart.map((bar) => (
+                          <div
+                            className="bar-column"
+                            key={bar.label}
+                            title={`${bar.label}: ${rub(bar.amount)}`}
+                          >
+                            <div className="bar-track">
+                              <div
+                                className="bar-fill"
+                                style={{ height: `${bar.height}%` }}
+                              />
+                            </div>
+                            <span>{bar.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                    <section className="panel breakdown-panel">
+                      <div className="panel-heading">
+                        <div>
+                          <h2>По категориям</h2>
+                          <p>Структура расходов</p>
+                        </div>
+                        <Settings2 size={18} className="muted-icon" />
+                      </div>
+                      {summary?.breakdown.length ? (
+                        <>
+                          <div
+                            className="donut"
+                            style={{
+                              background: `conic-gradient(${summary.breakdown
+                                .reduce((parts, item, i) => {
+                                  const start =
+                                    (summary.breakdown
+                                      .slice(0, i)
+                                      .reduce(
+                                        (sum, x) => sum + Number(x.total),
+                                        0,
+                                      ) /
+                                      expense) *
+                                    100;
+                                  parts.push(
+                                    `${item.color} ${start}% ${start + (Number(item.total) / expense) * 100}%`,
+                                  );
+                                  return parts;
+                                }, [])
+                                .join(", ")})`,
+                            }}
+                          >
+                            <div>
+                              <small>Всего расходов</small>
+                              <strong>{rub(expense)}</strong>
+                            </div>
+                          </div>
+                          <div className="breakdown-list">
+                            {summary.breakdown.slice(0, 4).map((item) => (
+                              <div key={item.name}>
+                                <span>
+                                  <i style={{ background: item.color }} />
+                                  {item.name}
+                                </span>
+                                <strong>
+                                  {Math.round(
+                                    (Number(item.total) / expense) * 100,
+                                  )}
+                                  %
+                                </strong>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="empty-small">
+                          Расходы появятся здесь после добавления операции.
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                </>
+              )}
+              <section className="panel transactions-panel">
+                <div className="panel-heading table-heading">
+                  <div>
+                    <h2>
+                      {page === "dashboard"
+                        ? "Последние операции"
+                        : "Все операции"}
+                    </h2>
+                    <p>
+                      {filtered.length} операций за {monthName(month)}
+                    </p>
+                  </div>
+                  {page === "dashboard" && (
+                    <button
+                      className="text-button"
+                      onClick={() => choosePage("transactions")}
+                    >
+                      Показать все <ChevronRight size={16} />
+                    </button>
+                  )}
+                </div>
+                <div className="table-tools">
+                  <div className="search-box">
+                    <Search size={17} />
+                    <input
+                      aria-label="Поиск операций"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Поиск по операциям"
+                    />
+                  </div>
+                  <div className="filter-tabs">
+                    <button
+                      className={filter === "all" ? "selected" : ""}
+                      onClick={() => setFilter("all")}
+                    >
+                      Все
+                    </button>
+                    <button
+                      className={filter === "expense" ? "selected" : ""}
+                      onClick={() => setFilter("expense")}
+                    >
+                      Расходы
+                    </button>
+                    <button
+                      className={filter === "income" ? "selected" : ""}
+                      onClick={() => setFilter("income")}
+                    >
+                      Доходы
+                    </button>
+                  </div>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ОПЕРАЦИЯ</th>
+                        <th>КАТЕГОРИЯ</th>
+                        <th>ДАТА</th>
+                        <th className="amount-cell">СУММА</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filtered
+                        .slice(0, page === "dashboard" ? 5 : 500)
+                        .map((item) => (
+                          <tr key={item.id}>
+                            <td>
+                              <div className="transaction-title">
+                                <IconBadge
+                                  kind={item.kind}
+                                  color={item.color}
+                                />
+                                <strong>{item.note || item.category}</strong>
+                              </div>
+                            </td>
+                            <td>
+                              <span className="category-tag">
+                                {item.category}
+                              </span>
+                            </td>
+                            <td>{fmtDate(item.occurred_on)}</td>
+                            <td
+                              className={`amount-cell ${item.kind === "income" ? "positive" : ""}`}
+                            >
+                              {item.kind === "income" ? "+" : "−"}
+                              {rub(item.amount)}
+                            </td>
+                            <td>
+                              {item.reverses_id ? (
+                                <span className="transaction-status">
+                                  Корректировка
+                                </span>
+                              ) : item.is_reversed ? (
+                                <span className="transaction-status">
+                                  Отменена
+                                </span>
+                              ) : (
+                                <button
+                                  className="reverse-button"
+                                  onClick={() => reverseTransaction(item)}
+                                  aria-label="Отменить операцию"
+                                  title="Отменить операцию"
+                                >
+                                  <RotateCcw size={15} /> Отменить
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                  {!filtered.length && (
+                    <div className="empty-table">
+                      Операций пока нет. Добавьте первую операцию или измените
+                      фильтр.
+                    </div>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+      </main>
+      {modal === "transaction" && (
+        <Modal title="Новая операция" onClose={() => setModal(null)}>
+          <form onSubmit={saveTransaction}>
+            {error && (
+              <div className="form-error" role="alert">
+                {error}
+              </div>
+            )}
+            <div className="kind-toggle">
+              <button
+                type="button"
+                className={form.kind === "expense" ? "active expense-tab" : ""}
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    kind: "expense",
+                    category_id:
+                      categories.find((c) => c.kind === "expense")?.id || "",
+                  })
+                }
+              >
+                Расход
+              </button>
+              <button
+                type="button"
+                className={form.kind === "income" ? "active income-tab" : ""}
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    kind: "income",
+                    category_id:
+                      categories.find((c) => c.kind === "income")?.id || "",
+                  })
+                }
+              >
+                Доход
+              </button>
+            </div>
+            <label>
+              Сумма, ₽
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                required
+                autoFocus
+                value={form.amount}
+                onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                placeholder="0,00"
+              />
+            </label>
+            <label>
+              Категория
+              <select
+                required
+                value={form.category_id}
+                onChange={(e) =>
+                  setForm({ ...form, category_id: e.target.value })
+                }
+              >
+                <option value="">Выберите категорию</option>
+                {categories
+                  .filter((c) => c.kind === form.kind)
+                  .map((c) => (
+                    <option value={c.id} key={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label>
+              Дата
+              <input
+                type="date"
+                required
+                value={form.occurred_on}
+                onChange={(e) =>
+                  setForm({ ...form, occurred_on: e.target.value })
+                }
+              />
+            </label>
+            <label>
+              Описание
+              <input
+                maxLength="160"
+                value={form.note}
+                onChange={(e) => setForm({ ...form, note: e.target.value })}
+                placeholder="Например, покупка продуктов"
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => setModal(null)}
+              >
+                Отмена
+              </button>
+              <button className="primary-button" disabled={saving}>
+                <Check size={17} />
+                {saving ? "Сохраняем…" : "Сохранить"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {modal === "category" && (
+        <Modal title="Новая категория" onClose={() => setModal(null)}>
+          <form onSubmit={saveCategory}>
+            {error && (
+              <div className="form-error" role="alert">
+                {error}
+              </div>
+            )}
+            <label>
+              Название
+              <input
+                required
+                maxLength="60"
+                autoFocus
+                value={categoryForm.name}
+                onChange={(e) =>
+                  setCategoryForm({ ...categoryForm, name: e.target.value })
+                }
+                placeholder="Например, здоровье"
+              />
+            </label>
+            <label>
+              Тип
+              <select
+                value={categoryForm.kind}
+                onChange={(e) =>
+                  setCategoryForm({ ...categoryForm, kind: e.target.value })
+                }
+              >
+                <option value="expense">Расход</option>
+                <option value="income">Доход</option>
+              </select>
+            </label>
+            <label>
+              Цвет
+              <input
+                type="color"
+                value={categoryForm.color}
+                onChange={(e) =>
+                  setCategoryForm({ ...categoryForm, color: e.target.value })
+                }
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => setModal(null)}
+              >
+                Отмена
+              </button>
+              <button className="primary-button" disabled={saving}>
+                <Check size={17} />
+                {saving ? "Сохраняем…" : "Создать"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,15 @@
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path("bootstrap/", views.bootstrap),
+    path("auth/register/", views.register),
+    path("auth/login/", views.sign_in),
+    path("auth/logout/", views.sign_out),
+    path("auth/me/", views.me),
+    path("categories/", views.categories),
+    path("transactions/", views.transactions),
+    path("transactions/<int:pk>/reverse/", views.reverse_transaction),
+    path("summary/", views.summary),
+]
