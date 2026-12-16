@@ -71,12 +71,17 @@ jobs:
       - name: Backend unit and integration tests with coverage
         id: backend_tests
         if: always()
-        run: python -m pytest --junitxml=reports/junit.xml --cov=budget --cov-branch --cov-report=xml:reports/coverage.xml --cov-report=json:reports/coverage.json
+        run: python -m pytest --junitxml=reports/junit.xml --cov=budget --cov-branch --cov-report=xml:reports/coverage.xml --cov-report=json:reports/coverage.json --cov-report=html:reports/htmlcov
       - name: Frontend render test
         id: frontend_tests
         if: always()
         working-directory: frontend
         run: npm run test:render
+      - name: Build test report
+        if: always()
+        env:
+          FRONTEND_TEST_OUTCOME: ${{ steps.frontend_tests.outcome }}
+        run: python scripts/build_test_report.py
       - name: Cyclomatic complexity
         if: always()
         run: radon cc backend/budget --exclude '*migrations*' -j > reports/radon.json

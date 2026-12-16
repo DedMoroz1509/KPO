@@ -170,9 +170,10 @@ def categories(request):
         or any(c not in "0123456789abcdefABCDEF" for c in color[1:])
     ):
         return error("Некорректный цвет категории.")
-    if Category.objects.filter(
-        Q(owner__isnull=True) | Q(owner=request.user), name__iexact=name, kind=kind
-    ).exists():
+    existing_names = Category.objects.filter(
+        Q(owner__isnull=True) | Q(owner=request.user), kind=kind
+    ).values_list("name", flat=True)
+    if any(existing.casefold() == name.casefold() for existing in existing_names):
         return error("Такая категория уже существует.")
     item = Category.objects.create(owner=request.user, name=name, kind=kind, color=color)
     return JsonResponse({"category": category_json(item)}, status=201)
