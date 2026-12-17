@@ -383,19 +383,25 @@ def summary(request):
     items = Transaction.objects.filter(
         owner=request.user, occurred_on__year=month_date.year, occurred_on__month=month_date.month
     )
-    income = items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
+    active_items = items.filter(reverses__isnull=True, reversal__isnull=True)
+    income = active_items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
-    expense = items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
+    expense = active_items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
     breakdown = list(
-        items.filter(category__kind=Category.EXPENSE)
+        active_items.filter(category__kind=Category.EXPENSE)
         .values("category__name", "category__color")
         .annotate(total=Sum("amount"))
         .order_by("-total")
     )
-    all_items = Transaction.objects.filter(owner=request.user, occurred_on__lte=date.today())
+    all_items = Transaction.objects.filter(
+        owner=request.user,
+        occurred_on__lte=date.today(),
+        reverses__isnull=True,
+        reversal__isnull=True,
+    )
     all_income = all_items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
@@ -403,11 +409,7 @@ def summary(request):
         "total"
     ] or Decimal("0")
     limit = BudgetLimit.objects.filter(owner=request.user, month=month_date).first()
-    budget_spent = items.filter(
-        category__kind=Category.EXPENSE,
-        reverses__isnull=True,
-        reversal__isnull=True,
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    budget_spent = expense
     return JsonResponse(
         {
             "month": month,

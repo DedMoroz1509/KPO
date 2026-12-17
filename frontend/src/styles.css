@@ -463,14 +463,48 @@ button:disabled {
   );
   border-radius: 8px;
 }
+.bar-pair {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  height: 100%;
+  width: 100%;
+}
+.bar-pair .bar-track {
+  width: min(18px, 42%);
+}
 .bar-fill {
   width: 100%;
   border-radius: 7px 7px 3px 3px;
   background: linear-gradient(180deg, #8b82f3, #6f66e7);
-  min-height: 4px;
 }
-.bar-column:nth-child(2n) .bar-fill {
-  background: linear-gradient(180deg, #bcb7fa, #938bf1);
+.bar-fill.income-fill {
+  background: linear-gradient(180deg, #5ed7ad, #26b486);
+}
+.chart-legend {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  margin-top: 16px;
+  color: #858b9d;
+  font-size: 10px;
+}
+.chart-legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chart-legend i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.income-dot {
+  background: #2ec391;
+}
+.expense-dot {
+  background: #7d74ef;
 }
 .donut {
   height: 144px;

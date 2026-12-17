@@ -255,21 +255,29 @@ function BudgetApp({ user, onLogout }) {
   );
   const expense = Number(summary?.expense || 0);
   const chart = useMemo(() => {
-    const days = [0, 0, 0, 0, 0, 0, 0];
+    const days = Array.from({ length: 6 }, () => ({ income: 0, expense: 0 }));
     transactions
-      .filter((item) => item.kind === "expense")
+      .filter((item) => !item.reverses_id && !item.is_reversed)
       .forEach((item) => {
         const index = Math.min(
-          6,
+          5,
           Math.floor((Number(item.occurred_on.slice(-2)) - 1) / 5),
         );
-        days[index] += Number(item.amount);
+        days[index][item.kind] += Number(item.amount);
       });
-    const max = Math.max(...days, 1);
-    return days.map((amount, index) => ({
-      amount,
-      height: Math.max(6, (amount / max) * 100),
-      label: `${index * 5 + 1}–${Math.min(index * 5 + 5, 31)}`,
+    const max = Math.max(
+      ...days.flatMap((day) => [day.income, day.expense]),
+      1,
+    );
+    return days.map((values, index) => ({
+      ...values,
+      incomeHeight: values.income
+        ? Math.max(4, (values.income / max) * 100)
+        : 0,
+      expenseHeight: values.expense
+        ? Math.max(4, (values.expense / max) * 100)
+        : 0,
+      label: `${index * 5 + 1}–${Math.min(index * 5 + 5, index === 5 ? 31 : 30)}`,
     }));
   }, [transactions]);
 
@@ -684,30 +692,54 @@ function BudgetApp({ user, onLogout }) {
                     <section className="panel chart-panel">
                       <div className="panel-heading">
                         <div>
-                          <h2>Активность расходов</h2>
-                          <p>Как распределились траты в течение месяца</p>
+                          <h2>Динамика доходов и расходов</h2>
+                          <p>Суммы по периодам выбранного месяца</p>
                         </div>
                         <span className="subtle-pill">{monthName(month)}</span>
                       </div>
                       <div
                         className="bar-chart"
-                        aria-label="Расходы по дням месяца"
+                        aria-label="Доходы и расходы по периодам месяца"
                       >
                         {chart.map((bar) => (
                           <div
                             className="bar-column"
                             key={bar.label}
-                            title={`${bar.label}: ${rub(bar.amount)}`}
+                            title={`${bar.label}: доходы ${rub(bar.income)}, расходы ${rub(bar.expense)}`}
                           >
-                            <div className="bar-track">
+                            <div className="bar-pair">
                               <div
-                                className="bar-fill"
-                                style={{ height: `${bar.height}%` }}
-                              />
+                                className="bar-track"
+                                aria-label={`Доходы ${rub(bar.income)}`}
+                              >
+                                <div
+                                  className="bar-fill income-fill"
+                                  style={{ height: `${bar.incomeHeight}%` }}
+                                />
+                              </div>
+                              <div
+                                className="bar-track"
+                                aria-label={`Расходы ${rub(bar.expense)}`}
+                              >
+                                <div
+                                  className="bar-fill expense-fill"
+                                  style={{ height: `${bar.expenseHeight}%` }}
+                                />
+                              </div>
                             </div>
                             <span>{bar.label}</span>
                           </div>
                         ))}
+                      </div>
+                      <div className="chart-legend">
+                        <span>
+                          <i className="income-dot" />
+                          Доходы
+                        </span>
+                        <span>
+                          <i className="expense-dot" />
+                          Расходы
+                        </span>
                       </div>
                     </section>
                     <section className="panel breakdown-panel">
