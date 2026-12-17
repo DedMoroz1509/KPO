@@ -715,6 +715,43 @@ tbody tr:hover {
 .categories-panel {
   padding: 22px;
 }
+.profile-panel {
+  max-width: 640px;
+  padding: 24px;
+}
+.profile-form {
+  display: grid;
+  gap: 18px;
+  margin-top: 26px;
+}
+.profile-form label {
+  display: grid;
+  gap: 8px;
+  color: #535871;
+  font-size: 11px;
+  font-weight: 700;
+}
+.profile-form input {
+  height: 42px;
+  border: 1px solid #e5e8ef;
+  border-radius: 8px;
+  padding: 0 12px;
+  color: #30344c;
+  outline: 0;
+}
+.profile-form input:focus {
+  border-color: #8178eb;
+  box-shadow: 0 0 0 3px #8178eb1c;
+}
+.profile-submit {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.profile-submit span {
+  color: #28a77e;
+  font-size: 11px;
+}
 .category-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

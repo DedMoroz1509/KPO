@@ -199,6 +199,37 @@ def me(request):
 
 
 @only_authenticated
+def profile(request):
+    if request.method == "GET":
+        return JsonResponse({"user": user_json(request.user)})
+    if request.method != "PATCH":
+        return HttpResponseNotAllowed(["GET", "PATCH"])
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    name = str(data.get("name", "")).strip()
+    email = str(data.get("email", "")).strip().lower()
+    if not name or len(name) > 60 or len(email) > 150:
+        return error("Укажите имя до 60 символов и адрес почты.")
+    try:
+        validate_email(email)
+    except ValidationError:
+        return error("Укажите корректный адрес почты.")
+    User = get_user_model()
+    if User.objects.filter(username__iexact=email).exclude(pk=request.user.pk).exists():
+        return error("Аккаунт с таким адресом уже существует.", 409)
+    request.user.first_name = name
+    request.user.email = email
+    request.user.username = email
+    try:
+        with transaction.atomic():
+            request.user.save(update_fields=["first_name", "email", "username"])
+    except IntegrityError:
+        return error("Аккаунт с таким адресом уже существует.", 409)
+    return JsonResponse({"user": user_json(request.user)})
+
+
+@only_authenticated
 def categories(request):
     ensure_user_categories(request.user)
     if request.method == "GET":

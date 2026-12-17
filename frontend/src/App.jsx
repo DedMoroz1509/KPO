@@ -173,10 +173,10 @@ export default function App() {
       </div>
     );
   if (!user) return <AuthPage onAuthenticate={authenticate} />;
-  return <BudgetApp user={user} onLogout={signOut} />;
+  return <BudgetApp user={user} onUserChange={setUser} onLogout={signOut} />;
 }
 
-function BudgetApp({ user, onLogout }) {
+function BudgetApp({ user, onUserChange, onLogout }) {
   const [month, setMonth] = useState(currentMonth);
   const [page, setPage] = useState("dashboard");
   const [categories, setCategories] = useState([]);
@@ -203,6 +203,11 @@ function BudgetApp({ user, onLogout }) {
   });
   const [editingCategoryId, setEditingCategoryId] = useState(null);
   const [budgetAmount, setBudgetAmount] = useState("");
+  const [profileForm, setProfileForm] = useState({
+    name: user.name,
+    email: user.email,
+  });
+  const [profileSaved, setProfileSaved] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -384,6 +389,25 @@ function BudgetApp({ user, onLogout }) {
       setError(err.message);
     }
   };
+  const saveProfile = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    setProfileSaved(false);
+    try {
+      const result = await api("profile/", {
+        method: "PATCH",
+        body: JSON.stringify(profileForm),
+      });
+      onUserChange(result.user);
+      setProfileForm({ name: result.user.name, email: result.user.email });
+      setProfileSaved(true);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
   const reverseTransaction = async (item) => {
     const change =
       item.occurred_on <= today()
@@ -439,6 +463,12 @@ function BudgetApp({ user, onLogout }) {
           >
             <SlidersHorizontal size={19} /> Категории
           </button>
+          <button
+            className={page === "profile" ? "active" : ""}
+            onClick={() => choosePage("profile")}
+          >
+            <Settings2 size={19} /> Профиль
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <div className="help-card">
@@ -475,7 +505,9 @@ function BudgetApp({ user, onLogout }) {
                 ? "Обзор"
                 : page === "transactions"
                   ? "Операции"
-                  : "Категории"}
+                  : page === "categories"
+                    ? "Категории"
+                    : "Профиль"}
             </strong>
           </div>
           <div className="topbar-right">
@@ -494,18 +526,22 @@ function BudgetApp({ user, onLogout }) {
                   ? "Обзор бюджета"
                   : page === "transactions"
                     ? "Операции"
-                    : "Категории"}
+                    : page === "categories"
+                      ? "Категории"
+                      : "Профиль"}
               </h1>
               <p>
                 {page === "dashboard"
                   ? "Всё важное о ваших деньгах за выбранный месяц."
                   : page === "transactions"
                     ? "История доходов и расходов за выбранный месяц."
-                    : "Настройте категории для удобного учёта."}
+                    : page === "categories"
+                      ? "Настройте категории для удобного учёта."
+                      : "Ваши личные данные и адрес для входа."}
               </p>
             </div>
             <div className="heading-actions">
-              {page !== "categories" && (
+              {page !== "categories" && page !== "profile" && (
                 <MonthControl
                   month={month}
                   setMonth={(next) => {
@@ -514,17 +550,19 @@ function BudgetApp({ user, onLogout }) {
                   }}
                 />
               )}
-              <button
-                className="primary-button"
-                onClick={() =>
-                  page === "categories" ? openCategory() : openTransaction()
-                }
-              >
-                <Plus size={18} />
-                {page === "categories"
-                  ? "Новая категория"
-                  : "Добавить операцию"}
-              </button>
+              {page !== "profile" && (
+                <button
+                  className="primary-button"
+                  onClick={() =>
+                    page === "categories" ? openCategory() : openTransaction()
+                  }
+                >
+                  <Plus size={18} />
+                  {page === "categories"
+                    ? "Новая категория"
+                    : "Добавить операцию"}
+                </button>
+              )}
             </div>
           </div>
           {error && (
@@ -537,6 +575,51 @@ function BudgetApp({ user, onLogout }) {
           )}
           {loading ? (
             <div className="loading">Загружаем данные…</div>
+          ) : page === "profile" ? (
+            <section className="panel profile-panel">
+              <div className="panel-heading">
+                <div>
+                  <h2>Данные профиля</h2>
+                  <p>Изменения сохраняются в вашем аккаунте.</p>
+                </div>
+              </div>
+              <form className="profile-form" onSubmit={saveProfile}>
+                <label>
+                  Ваше имя
+                  <input
+                    required
+                    maxLength="60"
+                    value={profileForm.name}
+                    onChange={(e) => {
+                      setProfileSaved(false);
+                      setProfileForm({ ...profileForm, name: e.target.value });
+                    }}
+                  />
+                </label>
+                <label>
+                  Электронная почта
+                  <input
+                    required
+                    type="email"
+                    maxLength="150"
+                    value={profileForm.email}
+                    onChange={(e) => {
+                      setProfileSaved(false);
+                      setProfileForm({ ...profileForm, email: e.target.value });
+                    }}
+                  />
+                </label>
+                <div className="profile-submit">
+                  <button className="primary-button" disabled={saving}>
+                    <Check size={17} />
+                    {saving ? "Сохраняем…" : "Сохранить изменения"}
+                  </button>
+                  {profileSaved && (
+                    <span role="status">Изменения сохранены</span>
+                  )}
+                </div>
+              </form>
+            </section>
           ) : page === "categories" ? (
             <section className="panel categories-panel">
               <div className="panel-heading">
