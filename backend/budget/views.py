@@ -14,7 +14,7 @@ from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from .domain import parse_positive_amount
-from .models import Category, Transaction
+from .models import BudgetLimit, Category, Transaction
 
 DEFAULT_CATEGORIES = [
     ("salary", "Зарплата", "income", "#30B88D"),
@@ -90,6 +90,18 @@ def category_values(data, current=None):
     ):
         raise ValueError("Некорректный цвет категории.")
     return name, kind, color
+
+
+def parse_month(value):
+    if not isinstance(value, str) or len(value) != 7 or value[4] != "-":
+        raise ValueError("Месяц должен быть в формате ГГГГ-ММ.")
+    try:
+        result = date(int(value[:4]), int(value[5:]), 1)
+    except ValueError as exc:
+        raise ValueError("Месяц должен быть в формате ГГГГ-ММ.") from exc
+    if result.strftime("%Y-%m") != value:
+        raise ValueError("Месяц должен быть в формате ГГГГ-ММ.")
+    return result
 
 
 def conflicting_category(user, name, kind, exclude=None):
@@ -331,17 +343,45 @@ def reverse_transaction(request, pk):
 
 
 @only_authenticated
+def budget_limit(request):
+    if request.method not in ("GET", "PUT", "DELETE"):
+        return HttpResponseNotAllowed(["GET", "PUT", "DELETE"])
+    data = payload(request) if request.method == "PUT" else None
+    if request.method == "PUT" and data is None:
+        return error("Некорректный JSON.")
+    try:
+        month = parse_month(data.get("month") if data is not None else request.GET.get("month", ""))
+    except ValueError as exc:
+        return error(str(exc))
+    if request.method == "GET":
+        limit = BudgetLimit.objects.filter(owner=request.user, month=month).first()
+        return JsonResponse(
+            {"month": month.strftime("%Y-%m"), "amount": str(limit.amount) if limit else None}
+        )
+    if request.method == "DELETE":
+        BudgetLimit.objects.filter(owner=request.user, month=month).delete()
+        return JsonResponse({"deleted": True})
+    try:
+        amount = parse_positive_amount(data.get("amount"))
+    except (ValueError, TypeError):
+        return error("Укажите положительный лимит с точностью до копеек.")
+    BudgetLimit.objects.update_or_create(
+        owner=request.user, month=month, defaults={"amount": amount}
+    )
+    return JsonResponse({"month": month.strftime("%Y-%m"), "amount": str(amount)})
+
+
+@only_authenticated
 def summary(request):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
     month = request.GET.get("month", date.today().strftime("%Y-%m"))
     try:
-        year, number = map(int, month.split("-"))
-        date(year, number, 1)
-    except (ValueError, TypeError):
-        return error("Месяц должен быть в формате ГГГГ-ММ.")
+        month_date = parse_month(month)
+    except ValueError as exc:
+        return error(str(exc))
     items = Transaction.objects.filter(
-        owner=request.user, occurred_on__year=year, occurred_on__month=number
+        owner=request.user, occurred_on__year=month_date.year, occurred_on__month=month_date.month
     )
     income = items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
         "total"
@@ -362,6 +402,12 @@ def summary(request):
     all_expense = all_items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
+    limit = BudgetLimit.objects.filter(owner=request.user, month=month_date).first()
+    budget_spent = items.filter(
+        category__kind=Category.EXPENSE,
+        reverses__isnull=True,
+        reversal__isnull=True,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     return JsonResponse(
         {
             "month": month,
@@ -369,6 +415,9 @@ def summary(request):
             "expense": str(expense),
             "balance": str(income - expense),
             "current_balance": str(all_income - all_expense),
+            "budget_limit": str(limit.amount) if limit else None,
+            "budget_spent": str(budget_spent),
+            "budget_remaining": str(limit.amount - budget_spent) if limit else None,
             "count": items.count(),
             "breakdown": [
                 {

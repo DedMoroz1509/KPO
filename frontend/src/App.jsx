@@ -201,6 +201,7 @@ function BudgetApp({ user, onLogout }) {
     color: "#8B7EF5",
   });
   const [editingCategoryId, setEditingCategoryId] = useState(null);
+  const [budgetAmount, setBudgetAmount] = useState("");
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -332,6 +333,33 @@ function BudgetApp({ user, onLogout }) {
       return;
     try {
       await api(`categories/${item.id}/`, { method: "DELETE" });
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  const saveBudget = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await api("budget/", {
+        method: "PUT",
+        body: JSON.stringify({ month, amount: budgetAmount }),
+      });
+      setModal(null);
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const deleteBudget = async () => {
+    if (!window.confirm(`Удалить лимит расходов за ${monthName(month)}?`))
+      return;
+    try {
+      await api(`budget/?month=${month}`, { method: "DELETE" });
       await refresh();
     } catch (err) {
       setError(err.message);
@@ -551,6 +579,90 @@ function BudgetApp({ user, onLogout }) {
                       note="Траты за месяц"
                     />
                   </div>
+                  <section className="panel budget-panel">
+                    <div className="panel-heading">
+                      <div>
+                        <h2>Лимит расходов на {monthName(month)}</h2>
+                        <p>Планирование трат за выбранный месяц</p>
+                      </div>
+                      <div className="budget-actions">
+                        <button
+                          className="text-button"
+                          onClick={() => {
+                            setBudgetAmount(summary?.budget_limit || "");
+                            setError("");
+                            setModal("budget");
+                          }}
+                        >
+                          {summary?.budget_limit
+                            ? "Изменить лимит"
+                            : "Установить лимит"}
+                        </button>
+                        {summary?.budget_limit && (
+                          <button
+                            className="icon-button"
+                            onClick={deleteBudget}
+                            aria-label="Удалить лимит"
+                            title="Удалить лимит"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {summary?.budget_limit ? (
+                      <>
+                        <div className="budget-values">
+                          <div>
+                            <small>Потрачено</small>
+                            <strong>{rub(summary.budget_spent)}</strong>
+                          </div>
+                          <div>
+                            <small>
+                              {Number(summary.budget_remaining) < 0
+                                ? "Превышение"
+                                : "Осталось"}
+                            </small>
+                            <strong
+                              className={
+                                Number(summary.budget_remaining) < 0
+                                  ? "budget-over"
+                                  : ""
+                              }
+                            >
+                              {rub(Math.abs(Number(summary.budget_remaining)))}
+                            </strong>
+                          </div>
+                          <div>
+                            <small>Лимит</small>
+                            <strong>{rub(summary.budget_limit)}</strong>
+                          </div>
+                        </div>
+                        <div
+                          className="budget-progress"
+                          role="progressbar"
+                          aria-label="Использование лимита"
+                          aria-valuenow={Number(summary.budget_spent)}
+                          aria-valuemin={0}
+                          aria-valuemax={Number(summary.budget_limit)}
+                        >
+                          <span
+                            className={
+                              Number(summary.budget_remaining) < 0 ? "over" : ""
+                            }
+                            style={{
+                              width: `${Math.min(100, (Number(summary.budget_spent) / Number(summary.budget_limit)) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <p className="budget-empty">
+                        Задайте лимит, чтобы видеть, сколько ещё можно потратить
+                        в этом месяце.
+                      </p>
+                    )}
+                  </section>
                   <div className="insights-grid">
                     <section className="panel chart-panel">
                       <div className="panel-heading">
@@ -936,6 +1048,47 @@ function BudgetApp({ user, onLogout }) {
                   : editingCategoryId
                     ? "Сохранить"
                     : "Создать"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {modal === "budget" && (
+        <Modal
+          title={`Лимит на ${monthName(month)}`}
+          onClose={() => setModal(null)}
+        >
+          <form onSubmit={saveBudget}>
+            {error && (
+              <div className="form-error" role="alert">
+                {error}
+              </div>
+            )}
+            <label>
+              Сумма лимита, ₽
+              <input
+                type="number"
+                min="0.01"
+                max="9999999999.99"
+                step="0.01"
+                required
+                autoFocus
+                value={budgetAmount}
+                onChange={(e) => setBudgetAmount(e.target.value)}
+                placeholder="Например, 30000"
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => setModal(null)}
+              >
+                Отмена
+              </button>
+              <button className="primary-button" disabled={saving}>
+                <Check size={17} />
+                {saving ? "Сохраняем…" : "Сохранить"}
               </button>
             </div>
           </form>

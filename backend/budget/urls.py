@@ -13,4 +13,5 @@ urlpatterns = [
     path("transactions/", views.transactions),
     path("transactions/<int:pk>/reverse/", views.reverse_transaction),
     path("summary/", views.summary),
+    path("budget/", views.budget_limit),
 ]
