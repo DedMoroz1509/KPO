@@ -565,6 +565,16 @@ button:disabled {
 .search-box input::placeholder {
   color: #b4b8c5;
 }
+.category-filter {
+  height: 35px;
+  min-width: 150px;
+  border: 1px solid #eaecf2;
+  border-radius: 8px;
+  background: #fff;
+  color: #666d81;
+  padding: 0 10px;
+  font-size: 10px;
+}
 .filter-tabs {
   display: flex;
   background: #f6f7fa;
@@ -949,6 +959,9 @@ tbody tr:hover {
     flex-direction: column;
   }
   .search-box {
+    width: 100%;
+  }
+  .category-filter {
     width: 100%;
   }
   .filter-tabs {

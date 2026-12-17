@@ -186,6 +186,7 @@ function BudgetApp({ user, onLogout }) {
   const [error, setError] = useState("");
   const [modal, setModal] = useState(null);
   const [filter, setFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("");
   const [search, setSearch] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [form, setForm] = useState({
@@ -236,11 +237,21 @@ function BudgetApp({ user, onLogout }) {
       transactions.filter(
         (item) =>
           (filter === "all" || item.kind === filter) &&
+          (!categoryFilter || String(item.category_id) === categoryFilter) &&
           `${item.category} ${item.note}`
             .toLowerCase()
-            .includes(search.toLowerCase()),
+            .includes(search.trim().toLowerCase()),
       ),
-    [transactions, filter, search],
+    [transactions, filter, categoryFilter, search],
+  );
+  const transactionCategories = useMemo(
+    () =>
+      [
+        ...new Map(
+          transactions.map((item) => [item.category_id, item.category]),
+        ).entries(),
+      ].sort((a, b) => a[1].localeCompare(b[1], "ru")),
+    [transactions],
   );
   const expense = Number(summary?.expense || 0);
   const chart = useMemo(() => {
@@ -487,7 +498,13 @@ function BudgetApp({ user, onLogout }) {
             </div>
             <div className="heading-actions">
               {page !== "categories" && (
-                <MonthControl month={month} setMonth={setMonth} />
+                <MonthControl
+                  month={month}
+                  setMonth={(next) => {
+                    setMonth(next);
+                    setCategoryFilter("");
+                  }}
+                />
               )}
               <button
                 className="primary-button"
@@ -787,6 +804,19 @@ function BudgetApp({ user, onLogout }) {
                       placeholder="Поиск по операциям"
                     />
                   </div>
+                  <select
+                    className="category-filter"
+                    aria-label="Фильтр по категории"
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                  >
+                    <option value="">Все категории</option>
+                    {transactionCategories.map(([id, name]) => (
+                      <option value={id} key={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
                   <div className="filter-tabs">
                     <button
                       className={filter === "all" ? "selected" : ""}
