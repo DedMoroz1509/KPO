@@ -12,11 +12,13 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
   Settings2,
   SlidersHorizontal,
+  Trash2,
   Wallet,
   X,
 } from "lucide-react";
@@ -198,6 +200,7 @@ function BudgetApp({ user, onLogout }) {
     kind: "expense",
     color: "#8B7EF5",
   });
+  const [editingCategoryId, setEditingCategoryId] = useState(null);
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -293,17 +296,45 @@ function BudgetApp({ user, onLogout }) {
     setSaving(true);
     setError("");
     try {
-      await api("categories/", {
-        method: "POST",
-        body: JSON.stringify(categoryForm),
-      });
+      await api(
+        editingCategoryId ? `categories/${editingCategoryId}/` : "categories/",
+        {
+          method: editingCategoryId ? "PATCH" : "POST",
+          body: JSON.stringify(categoryForm),
+        },
+      );
       setModal(null);
+      setEditingCategoryId(null);
       setCategoryForm({ name: "", kind: "expense", color: "#8B7EF5" });
       await refresh();
     } catch (err) {
       setError(err.message);
     } finally {
       setSaving(false);
+    }
+  };
+  const openCategory = (item = null) => {
+    setError("");
+    setEditingCategoryId(item?.id || null);
+    setCategoryForm(
+      item
+        ? { name: item.name, kind: item.kind, color: item.color }
+        : { name: "", kind: "expense", color: "#8B7EF5" },
+    );
+    setModal("category");
+  };
+  const deleteCategory = async (item) => {
+    if (
+      !window.confirm(
+        `Убрать категорию «${item.name}»? Она исчезнет из списка для новых операций. Существующие операции останутся в истории.`,
+      )
+    )
+      return;
+    try {
+      await api(`categories/${item.id}/`, { method: "DELETE" });
+      await refresh();
+    } catch (err) {
+      setError(err.message);
     }
   };
   const reverseTransaction = async (item) => {
@@ -433,9 +464,7 @@ function BudgetApp({ user, onLogout }) {
               <button
                 className="primary-button"
                 onClick={() =>
-                  page === "categories"
-                    ? setModal("category")
-                    : openTransaction()
+                  page === "categories" ? openCategory() : openTransaction()
                 }
               >
                 <Plus size={18} />
@@ -467,11 +496,29 @@ function BudgetApp({ user, onLogout }) {
                 {categories.map((item) => (
                   <div className="category-card" key={item.id}>
                     <IconBadge kind={item.kind} color={item.color} />
-                    <div>
+                    <div className="category-card-text">
                       <strong>{item.name}</strong>
                       <small>
                         {item.kind === "income" ? "Доход" : "Расход"}
                       </small>
+                    </div>
+                    <div className="category-actions">
+                      <button
+                        type="button"
+                        onClick={() => openCategory(item)}
+                        aria-label={`Изменить категорию ${item.name}`}
+                        title="Изменить"
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteCategory(item)}
+                        aria-label={`Удалить категорию ${item.name}`}
+                        title="Удалить"
+                      >
+                        <Trash2 size={15} />
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -829,7 +876,10 @@ function BudgetApp({ user, onLogout }) {
         </Modal>
       )}
       {modal === "category" && (
-        <Modal title="Новая категория" onClose={() => setModal(null)}>
+        <Modal
+          title={editingCategoryId ? "Изменить категорию" : "Новая категория"}
+          onClose={() => setModal(null)}
+        >
           <form onSubmit={saveCategory}>
             {error && (
               <div className="form-error" role="alert">
@@ -881,7 +931,11 @@ function BudgetApp({ user, onLogout }) {
               </button>
               <button className="primary-button" disabled={saving}>
                 <Check size={17} />
-                {saving ? "Сохраняем…" : "Создать"}
+                {saving
+                  ? "Сохраняем…"
+                  : editingCategoryId
+                    ? "Сохранить"
+                    : "Создать"}
               </button>
             </div>
           </form>

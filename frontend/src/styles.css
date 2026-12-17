@@ -646,6 +646,31 @@ tbody tr:hover {
   font-size: 10px;
   margin-top: 4px;
 }
+.category-card-text {
+  min-width: 0;
+  flex: 1;
+}
+.category-actions {
+  display: flex;
+  gap: 3px;
+}
+.category-actions button {
+  border: 0;
+  background: #f5f5fc;
+  color: #777d96;
+  border-radius: 7px;
+  padding: 7px;
+  display: grid;
+  place-items: center;
+}
+.category-actions button:hover {
+  color: #665ce0;
+  background: #eeecff;
+}
+.category-actions button:last-child:hover {
+  color: #cb5269;
+  background: #fff0f2;
+}
 .error-banner {
   background: #fff1f2;
   border: 1px solid #ffd5dc;

@@ -12,6 +12,8 @@ class Category(models.Model):
     name = models.CharField(max_length=60)
     kind = models.CharField(max_length=7, choices=KINDS)
     color = models.CharField(max_length=7, default="#6C63FF")
+    archived = models.BooleanField(default=False)
+    default_key = models.CharField(max_length=32, null=True, blank=True)
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -25,7 +27,12 @@ class Category(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["owner", "name", "kind"], name="unique_owner_category_name_kind"
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["owner", "default_key"],
+                condition=models.Q(owner__isnull=False, default_key__isnull=False),
+                name="unique_owner_default_category",
+            ),
         ]
 
     def __str__(self):

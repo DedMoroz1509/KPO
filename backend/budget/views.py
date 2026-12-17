@@ -17,14 +17,14 @@ from .domain import parse_positive_amount
 from .models import Category, Transaction
 
 DEFAULT_CATEGORIES = [
-    ("Зарплата", "income", "#30B88D"),
-    ("Подработка", "income", "#61B69D"),
-    ("Продукты", "expense", "#8B7EF5"),
-    ("Транспорт", "expense", "#FFB36B"),
-    ("Жильё", "expense", "#62A6F5"),
-    ("Покупки", "expense", "#F47E9D"),
-    ("Развлечения", "expense", "#79B7A8"),
-    ("Другое", "expense", "#A1A7B3"),
+    ("salary", "Зарплата", "income", "#30B88D"),
+    ("side_job", "Подработка", "income", "#61B69D"),
+    ("groceries", "Продукты", "expense", "#8B7EF5"),
+    ("transport", "Транспорт", "expense", "#FFB36B"),
+    ("housing", "Жильё", "expense", "#62A6F5"),
+    ("shopping", "Покупки", "expense", "#F47E9D"),
+    ("leisure", "Развлечения", "expense", "#79B7A8"),
+    ("other", "Другое", "expense", "#A1A7B3"),
 ]
 
 
@@ -54,13 +54,51 @@ def user_json(user):
     return {"id": user.id, "name": user.first_name or user.email, "email": user.email}
 
 
-def ensure_categories():
-    for name, kind, color in DEFAULT_CATEGORIES:
-        Category.objects.get_or_create(owner=None, name=name, kind=kind, defaults={"color": color})
+def ensure_user_categories(user):
+    """Give each account editable defaults and adopt its old shared-category entries."""
+    with transaction.atomic():
+        for key, name, kind, color in DEFAULT_CATEGORIES:
+            personal = Category.objects.filter(owner=user, default_key=key).first()
+            if personal is None:
+                personal = Category.objects.filter(owner=user, name=name, kind=kind).first()
+                if personal is None:
+                    personal = Category.objects.create(
+                        owner=user, default_key=key, name=name, kind=kind, color=color
+                    )
+                else:
+                    personal.default_key = key
+                    personal.save(update_fields=["default_key"])
+            shared = Category.objects.filter(owner__isnull=True, name=name, kind=kind).first()
+            if shared is not None:
+                Transaction.objects.filter(owner=user, category=shared).update(category=personal)
 
 
 def category_json(item):
     return {"id": item.id, "name": item.name, "kind": item.kind, "color": item.color}
+
+
+def category_values(data, current=None):
+    name = str(data.get("name", current.name if current else "")).strip()
+    kind = data.get("kind", current.kind if current else None)
+    color = str(data.get("color", current.color if current else "#6C63FF"))
+    if not name or len(name) > 60 or kind not in (Category.INCOME, Category.EXPENSE):
+        raise ValueError("Укажите название до 60 символов и тип категории.")
+    if (
+        len(color) != 7
+        or color[0] != "#"
+        or any(c not in "0123456789abcdefABCDEF" for c in color[1:])
+    ):
+        raise ValueError("Некорректный цвет категории.")
+    return name, kind, color
+
+
+def conflicting_category(user, name, kind, exclude=None):
+    names = (
+        Category.objects.filter(owner=user, kind=kind)
+        .exclude(pk=exclude)
+        .values_list("name", flat=True)
+    )
+    return any(existing.casefold() == name.casefold() for existing in names)
 
 
 def transaction_json(item, is_reversed=False):
@@ -113,7 +151,7 @@ def register(request):
     except ValidationError as exc:
         return error(" ".join(exc.messages))
     user = User.objects.create_user(username=email, email=email, first_name=name, password=password)
-    ensure_categories()
+    ensure_user_categories(user)
     login(request, user)
     return JsonResponse({"user": user_json(user)}, status=201)
 
@@ -150,33 +188,64 @@ def me(request):
 
 @only_authenticated
 def categories(request):
+    ensure_user_categories(request.user)
     if request.method == "GET":
-        ensure_categories()
-        items = Category.objects.filter(Q(owner__isnull=True) | Q(owner=request.user))
+        items = Category.objects.filter(owner=request.user, archived=False)
         return JsonResponse({"categories": [category_json(item) for item in items]})
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
     data = payload(request)
     if data is None:
         return error("Некорректный JSON.")
-    name = str(data.get("name", "")).strip()
-    kind = data.get("kind")
-    color = str(data.get("color", "#6C63FF"))
-    if not name or len(name) > 60 or kind not in (Category.INCOME, Category.EXPENSE):
-        return error("Укажите название до 60 символов и тип категории.")
-    if (
-        len(color) != 7
-        or color[0] != "#"
-        or any(c not in "0123456789abcdefABCDEF" for c in color[1:])
-    ):
-        return error("Некорректный цвет категории.")
-    existing_names = Category.objects.filter(
-        Q(owner__isnull=True) | Q(owner=request.user), kind=kind
-    ).values_list("name", flat=True)
-    if any(existing.casefold() == name.casefold() for existing in existing_names):
+    try:
+        name, kind, color = category_values(data)
+    except ValueError as exc:
+        return error(str(exc))
+    if conflicting_category(request.user, name, kind):
+        archived = next(
+            (
+                item
+                for item in Category.objects.filter(owner=request.user, kind=kind, archived=True)
+                if item.name.casefold() == name.casefold()
+            ),
+            None,
+        )
+        if archived is not None:
+            archived.archived = False
+            archived.name = name
+            archived.color = color
+            archived.save(update_fields=["archived", "name", "color"])
+            return JsonResponse({"category": category_json(archived)}, status=201)
         return error("Такая категория уже существует.")
     item = Category.objects.create(owner=request.user, name=name, kind=kind, color=color)
     return JsonResponse({"category": category_json(item)}, status=201)
+
+
+@only_authenticated
+def category_detail(request, pk):
+    if request.method not in ("PATCH", "DELETE"):
+        return HttpResponseNotAllowed(["PATCH", "DELETE"])
+    item = Category.objects.filter(pk=pk, owner=request.user, archived=False).first()
+    if item is None:
+        return error("Категория не найдена.", 404)
+    if request.method == "DELETE":
+        item.archived = True
+        item.save(update_fields=["archived"])
+        return JsonResponse({"deleted": True})
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    try:
+        name, kind, color = category_values(data, item)
+    except ValueError as exc:
+        return error(str(exc))
+    if kind != item.kind and Transaction.objects.filter(category=item).exists():
+        return error("Тип категории с операциями менять нельзя.", 409)
+    if conflicting_category(request.user, name, kind, exclude=item.pk):
+        return error("Такая категория уже существует.")
+    item.name, item.kind, item.color = name, kind, color
+    item.save(update_fields=["name", "kind", "color"])
+    return JsonResponse({"category": category_json(item)})
 
 
 @only_authenticated
@@ -207,7 +276,9 @@ def transactions(request):
         return error("Некорректный JSON.")
     try:
         category = Category.objects.get(
-            Q(owner__isnull=True) | Q(owner=request.user), pk=data.get("category_id")
+            Q(owner__isnull=True) | Q(owner=request.user),
+            pk=data.get("category_id"),
+            archived=False,
         )
         amount = parse_positive_amount(data.get("amount"))
         occurred_on = date.fromisoformat(str(data.get("occurred_on", "")))
