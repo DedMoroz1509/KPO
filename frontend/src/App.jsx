@@ -260,6 +260,8 @@ function BudgetApp({ user, onUserChange, onLogout }) {
   );
   const expense = Number(summary?.expense || 0);
   const chart = useMemo(() => {
+    const [year, monthNumber] = month.split("-").map(Number);
+    const lastDay = new Date(year, monthNumber, 0).getDate();
     const days = Array.from({ length: 6 }, () => ({ income: 0, expense: 0 }));
     transactions
       .filter((item) => !item.reverses_id && !item.is_reversed)
@@ -282,9 +284,9 @@ function BudgetApp({ user, onUserChange, onLogout }) {
       expenseHeight: values.expense
         ? Math.max(4, (values.expense / max) * 100)
         : 0,
-      label: `${index * 5 + 1}–${Math.min(index * 5 + 5, index === 5 ? 31 : 30)}`,
+      label: `${index * 5 + 1}–${index === 5 ? lastDay : index * 5 + 5}`,
     }));
-  }, [transactions]);
+  }, [transactions, month]);
 
   const openTransaction = (kind = "expense") => {
     const first = categories.find((c) => c.kind === kind);
@@ -750,7 +752,10 @@ function BudgetApp({ user, onUserChange, onLogout }) {
                           className="budget-progress"
                           role="progressbar"
                           aria-label="Использование лимита"
-                          aria-valuenow={Number(summary.budget_spent)}
+                          aria-valuenow={Math.min(
+                            Number(summary.budget_spent),
+                            Number(summary.budget_limit),
+                          )}
                           aria-valuemin={0}
                           aria-valuemax={Number(summary.budget_limit)}
                         >
@@ -863,7 +868,7 @@ function BudgetApp({ user, onUserChange, onLogout }) {
                             </div>
                           </div>
                           <div className="breakdown-list">
-                            {summary.breakdown.slice(0, 4).map((item) => (
+                            {summary.breakdown.map((item) => (
                               <div key={item.name}>
                                 <span>
                                   <i style={{ background: item.color }} />

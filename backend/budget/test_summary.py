@@ -38,3 +38,24 @@ class OverviewTests(TestCase):
             {row["name"]: Decimal(row["total"]) for row in result["breakdown"]},
             {"Книги": Decimal("50")},
         )
+
+    def test_monthly_history_includes_every_entry_used_in_the_chart(self):
+        user = get_user_model().objects.create_user(username="monthly@example.com")
+        food = Category.objects.create(owner=user, name="Еда", kind="expense")
+        self.client.force_login(user)
+        Transaction.objects.bulk_create(
+            [
+                Transaction(
+                    owner=user, category=food, amount="1.00", occurred_on=date(2026, 12, 31)
+                )
+                for _ in range(501)
+            ]
+        )
+        Transaction.objects.create(
+            owner=user, category=food, amount="50", occurred_on=date(2027, 1, 1)
+        )
+        history = self.client.get("/api/transactions/?month=2026-12").json()["transactions"]
+        summary = self.client.get("/api/summary/?month=2026-12").json()
+        self.assertEqual(len(history), 501)
+        self.assertEqual(sum(Decimal(row["amount"]) for row in history), Decimal("501"))
+        self.assertEqual(Decimal(summary["expense"]), Decimal("501"))

@@ -8,7 +8,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -303,14 +303,12 @@ def transactions(request):
             except (ValueError, TypeError):
                 return error("Месяц должен быть в формате ГГГГ-ММ.")
             items = items.filter(occurred_on__year=year, occurred_on__month=number)
-        page = list(items[:500])
-        reversed_ids = set(
-            Transaction.objects.filter(
-                owner=request.user, reverses_id__in=[item.id for item in page]
-            ).values_list("reverses_id", flat=True)
-        )
+        # The monthly chart and history must cover the same entries as the summary.
+        corrections = Transaction.objects.filter(owner=request.user, reverses_id=OuterRef("pk"))
+        items = items.annotate(is_reversed=Exists(corrections))
+        page = items if month else items[:500]
         return JsonResponse(
-            {"transactions": [transaction_json(item, item.id in reversed_ids) for item in page]}
+            {"transactions": [transaction_json(item, item.is_reversed) for item in page]}
         )
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
