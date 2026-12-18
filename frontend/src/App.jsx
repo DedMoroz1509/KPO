@@ -12,11 +12,13 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
   Settings2,
   SlidersHorizontal,
+  Trash2,
   Wallet,
   X,
 } from "lucide-react";
@@ -171,10 +173,10 @@ export default function App() {
       </div>
     );
   if (!user) return <AuthPage onAuthenticate={authenticate} />;
-  return <BudgetApp user={user} onLogout={signOut} />;
+  return <BudgetApp user={user} onUserChange={setUser} onLogout={signOut} />;
 }
 
-function BudgetApp({ user, onLogout }) {
+function BudgetApp({ user, onUserChange, onLogout }) {
   const [month, setMonth] = useState(currentMonth);
   const [page, setPage] = useState("dashboard");
   const [categories, setCategories] = useState([]);
@@ -184,6 +186,7 @@ function BudgetApp({ user, onLogout }) {
   const [error, setError] = useState("");
   const [modal, setModal] = useState(null);
   const [filter, setFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("");
   const [search, setSearch] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [form, setForm] = useState({
@@ -198,6 +201,13 @@ function BudgetApp({ user, onLogout }) {
     kind: "expense",
     color: "#8B7EF5",
   });
+  const [editingCategoryId, setEditingCategoryId] = useState(null);
+  const [budgetAmount, setBudgetAmount] = useState("");
+  const [profileForm, setProfileForm] = useState({
+    name: user.name,
+    email: user.email,
+  });
+  const [profileSaved, setProfileSaved] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -232,31 +242,51 @@ function BudgetApp({ user, onLogout }) {
       transactions.filter(
         (item) =>
           (filter === "all" || item.kind === filter) &&
+          (!categoryFilter || String(item.category_id) === categoryFilter) &&
           `${item.category} ${item.note}`
             .toLowerCase()
-            .includes(search.toLowerCase()),
+            .includes(search.trim().toLowerCase()),
       ),
-    [transactions, filter, search],
+    [transactions, filter, categoryFilter, search],
+  );
+  const transactionCategories = useMemo(
+    () =>
+      [
+        ...new Map(
+          transactions.map((item) => [item.category_id, item.category]),
+        ).entries(),
+      ].sort((a, b) => a[1].localeCompare(b[1], "ru")),
+    [transactions],
   );
   const expense = Number(summary?.expense || 0);
   const chart = useMemo(() => {
-    const days = [0, 0, 0, 0, 0, 0, 0];
+    const [year, monthNumber] = month.split("-").map(Number);
+    const lastDay = new Date(year, monthNumber, 0).getDate();
+    const days = Array.from({ length: 6 }, () => ({ income: 0, expense: 0 }));
     transactions
-      .filter((item) => item.kind === "expense")
+      .filter((item) => !item.reverses_id && !item.is_reversed)
       .forEach((item) => {
         const index = Math.min(
-          6,
+          5,
           Math.floor((Number(item.occurred_on.slice(-2)) - 1) / 5),
         );
-        days[index] += Number(item.amount);
+        days[index][item.kind] += Number(item.amount);
       });
-    const max = Math.max(...days, 1);
-    return days.map((amount, index) => ({
-      amount,
-      height: Math.max(6, (amount / max) * 100),
-      label: `${index * 5 + 1}–${Math.min(index * 5 + 5, 31)}`,
+    const max = Math.max(
+      ...days.flatMap((day) => [day.income, day.expense]),
+      1,
+    );
+    return days.map((values, index) => ({
+      ...values,
+      incomeHeight: values.income
+        ? Math.max(4, (values.income / max) * 100)
+        : 0,
+      expenseHeight: values.expense
+        ? Math.max(4, (values.expense / max) * 100)
+        : 0,
+      label: `${index * 5 + 1}–${index === 5 ? lastDay : index * 5 + 5}`,
     }));
-  }, [transactions]);
+  }, [transactions, month]);
 
   const openTransaction = (kind = "expense") => {
     const first = categories.find((c) => c.kind === kind);
@@ -293,13 +323,87 @@ function BudgetApp({ user, onLogout }) {
     setSaving(true);
     setError("");
     try {
-      await api("categories/", {
-        method: "POST",
-        body: JSON.stringify(categoryForm),
-      });
+      await api(
+        editingCategoryId ? `categories/${editingCategoryId}/` : "categories/",
+        {
+          method: editingCategoryId ? "PATCH" : "POST",
+          body: JSON.stringify(categoryForm),
+        },
+      );
       setModal(null);
+      setEditingCategoryId(null);
       setCategoryForm({ name: "", kind: "expense", color: "#8B7EF5" });
       await refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const openCategory = (item = null) => {
+    setError("");
+    setEditingCategoryId(item?.id || null);
+    setCategoryForm(
+      item
+        ? { name: item.name, kind: item.kind, color: item.color }
+        : { name: "", kind: "expense", color: "#8B7EF5" },
+    );
+    setModal("category");
+  };
+  const deleteCategory = async (item) => {
+    if (
+      !window.confirm(
+        `Убрать категорию «${item.name}»? Она исчезнет из списка для новых операций. Существующие операции останутся в истории.`,
+      )
+    )
+      return;
+    try {
+      await api(`categories/${item.id}/`, { method: "DELETE" });
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  const saveBudget = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await api("budget/", {
+        method: "PUT",
+        body: JSON.stringify({ month, amount: budgetAmount }),
+      });
+      setModal(null);
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const deleteBudget = async () => {
+    if (!window.confirm(`Удалить лимит расходов за ${monthName(month)}?`))
+      return;
+    try {
+      await api(`budget/?month=${month}`, { method: "DELETE" });
+      await refresh();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  const saveProfile = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    setProfileSaved(false);
+    try {
+      const result = await api("profile/", {
+        method: "PATCH",
+        body: JSON.stringify(profileForm),
+      });
+      onUserChange(result.user);
+      setProfileForm({ name: result.user.name, email: result.user.email });
+      setProfileSaved(true);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -361,6 +465,12 @@ function BudgetApp({ user, onLogout }) {
           >
             <SlidersHorizontal size={19} /> Категории
           </button>
+          <button
+            className={page === "profile" ? "active" : ""}
+            onClick={() => choosePage("profile")}
+          >
+            <Settings2 size={19} /> Профиль
+          </button>
         </nav>
         <div className="sidebar-bottom">
           <div className="help-card">
@@ -397,7 +507,9 @@ function BudgetApp({ user, onLogout }) {
                 ? "Обзор"
                 : page === "transactions"
                   ? "Операции"
-                  : "Категории"}
+                  : page === "categories"
+                    ? "Категории"
+                    : "Профиль"}
             </strong>
           </div>
           <div className="topbar-right">
@@ -416,33 +528,43 @@ function BudgetApp({ user, onLogout }) {
                   ? "Обзор бюджета"
                   : page === "transactions"
                     ? "Операции"
-                    : "Категории"}
+                    : page === "categories"
+                      ? "Категории"
+                      : "Профиль"}
               </h1>
               <p>
                 {page === "dashboard"
                   ? "Всё важное о ваших деньгах за выбранный месяц."
                   : page === "transactions"
                     ? "История доходов и расходов за выбранный месяц."
-                    : "Настройте категории для удобного учёта."}
+                    : page === "categories"
+                      ? "Настройте категории для удобного учёта."
+                      : "Ваши личные данные и адрес для входа."}
               </p>
             </div>
             <div className="heading-actions">
-              {page !== "categories" && (
-                <MonthControl month={month} setMonth={setMonth} />
+              {page !== "categories" && page !== "profile" && (
+                <MonthControl
+                  month={month}
+                  setMonth={(next) => {
+                    setMonth(next);
+                    setCategoryFilter("");
+                  }}
+                />
               )}
-              <button
-                className="primary-button"
-                onClick={() =>
-                  page === "categories"
-                    ? setModal("category")
-                    : openTransaction()
-                }
-              >
-                <Plus size={18} />
-                {page === "categories"
-                  ? "Новая категория"
-                  : "Добавить операцию"}
-              </button>
+              {page !== "profile" && (
+                <button
+                  className="primary-button"
+                  onClick={() =>
+                    page === "categories" ? openCategory() : openTransaction()
+                  }
+                >
+                  <Plus size={18} />
+                  {page === "categories"
+                    ? "Новая категория"
+                    : "Добавить операцию"}
+                </button>
+              )}
             </div>
           </div>
           {error && (
@@ -455,6 +577,51 @@ function BudgetApp({ user, onLogout }) {
           )}
           {loading ? (
             <div className="loading">Загружаем данные…</div>
+          ) : page === "profile" ? (
+            <section className="panel profile-panel">
+              <div className="panel-heading">
+                <div>
+                  <h2>Данные профиля</h2>
+                  <p>Изменения сохраняются в вашем аккаунте.</p>
+                </div>
+              </div>
+              <form className="profile-form" onSubmit={saveProfile}>
+                <label>
+                  Ваше имя
+                  <input
+                    required
+                    maxLength="60"
+                    value={profileForm.name}
+                    onChange={(e) => {
+                      setProfileSaved(false);
+                      setProfileForm({ ...profileForm, name: e.target.value });
+                    }}
+                  />
+                </label>
+                <label>
+                  Электронная почта
+                  <input
+                    required
+                    type="email"
+                    maxLength="150"
+                    value={profileForm.email}
+                    onChange={(e) => {
+                      setProfileSaved(false);
+                      setProfileForm({ ...profileForm, email: e.target.value });
+                    }}
+                  />
+                </label>
+                <div className="profile-submit">
+                  <button className="primary-button" disabled={saving}>
+                    <Check size={17} />
+                    {saving ? "Сохраняем…" : "Сохранить изменения"}
+                  </button>
+                  {profileSaved && (
+                    <span role="status">Изменения сохранены</span>
+                  )}
+                </div>
+              </form>
+            </section>
           ) : page === "categories" ? (
             <section className="panel categories-panel">
               <div className="panel-heading">
@@ -467,11 +634,29 @@ function BudgetApp({ user, onLogout }) {
                 {categories.map((item) => (
                   <div className="category-card" key={item.id}>
                     <IconBadge kind={item.kind} color={item.color} />
-                    <div>
+                    <div className="category-card-text">
                       <strong>{item.name}</strong>
                       <small>
                         {item.kind === "income" ? "Доход" : "Расход"}
                       </small>
+                    </div>
+                    <div className="category-actions">
+                      <button
+                        type="button"
+                        onClick={() => openCategory(item)}
+                        aria-label={`Изменить категорию ${item.name}`}
+                        title="Изменить"
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteCategory(item)}
+                        aria-label={`Удалить категорию ${item.name}`}
+                        title="Удалить"
+                      >
+                        <Trash2 size={15} />
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -504,34 +689,145 @@ function BudgetApp({ user, onLogout }) {
                       note="Траты за месяц"
                     />
                   </div>
+                  <section className="panel budget-panel">
+                    <div className="panel-heading">
+                      <div>
+                        <h2>Лимит расходов на {monthName(month)}</h2>
+                        <p>Планирование трат за выбранный месяц</p>
+                      </div>
+                      <div className="budget-actions">
+                        <button
+                          className="text-button"
+                          onClick={() => {
+                            setBudgetAmount(summary?.budget_limit || "");
+                            setError("");
+                            setModal("budget");
+                          }}
+                        >
+                          {summary?.budget_limit
+                            ? "Изменить лимит"
+                            : "Установить лимит"}
+                        </button>
+                        {summary?.budget_limit && (
+                          <button
+                            className="icon-button"
+                            onClick={deleteBudget}
+                            aria-label="Удалить лимит"
+                            title="Удалить лимит"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {summary?.budget_limit ? (
+                      <>
+                        <div className="budget-values">
+                          <div>
+                            <small>Потрачено</small>
+                            <strong>{rub(summary.budget_spent)}</strong>
+                          </div>
+                          <div>
+                            <small>
+                              {Number(summary.budget_remaining) < 0
+                                ? "Превышение"
+                                : "Осталось"}
+                            </small>
+                            <strong
+                              className={
+                                Number(summary.budget_remaining) < 0
+                                  ? "budget-over"
+                                  : ""
+                              }
+                            >
+                              {rub(Math.abs(Number(summary.budget_remaining)))}
+                            </strong>
+                          </div>
+                          <div>
+                            <small>Лимит</small>
+                            <strong>{rub(summary.budget_limit)}</strong>
+                          </div>
+                        </div>
+                        <div
+                          className="budget-progress"
+                          role="progressbar"
+                          aria-label="Использование лимита"
+                          aria-valuenow={Math.min(
+                            Number(summary.budget_spent),
+                            Number(summary.budget_limit),
+                          )}
+                          aria-valuemin={0}
+                          aria-valuemax={Number(summary.budget_limit)}
+                        >
+                          <span
+                            className={
+                              Number(summary.budget_remaining) < 0 ? "over" : ""
+                            }
+                            style={{
+                              width: `${Math.min(100, (Number(summary.budget_spent) / Number(summary.budget_limit)) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <p className="budget-empty">
+                        Задайте лимит, чтобы видеть, сколько ещё можно потратить
+                        в этом месяце.
+                      </p>
+                    )}
+                  </section>
                   <div className="insights-grid">
                     <section className="panel chart-panel">
                       <div className="panel-heading">
                         <div>
-                          <h2>Активность расходов</h2>
-                          <p>Как распределились траты в течение месяца</p>
+                          <h2>Динамика доходов и расходов</h2>
+                          <p>Суммы по периодам выбранного месяца</p>
                         </div>
                         <span className="subtle-pill">{monthName(month)}</span>
                       </div>
                       <div
                         className="bar-chart"
-                        aria-label="Расходы по дням месяца"
+                        aria-label="Доходы и расходы по периодам месяца"
                       >
                         {chart.map((bar) => (
                           <div
                             className="bar-column"
                             key={bar.label}
-                            title={`${bar.label}: ${rub(bar.amount)}`}
+                            title={`${bar.label}: доходы ${rub(bar.income)}, расходы ${rub(bar.expense)}`}
                           >
-                            <div className="bar-track">
+                            <div className="bar-pair">
                               <div
-                                className="bar-fill"
-                                style={{ height: `${bar.height}%` }}
-                              />
+                                className="bar-track"
+                                aria-label={`Доходы ${rub(bar.income)}`}
+                              >
+                                <div
+                                  className="bar-fill income-fill"
+                                  style={{ height: `${bar.incomeHeight}%` }}
+                                />
+                              </div>
+                              <div
+                                className="bar-track"
+                                aria-label={`Расходы ${rub(bar.expense)}`}
+                              >
+                                <div
+                                  className="bar-fill expense-fill"
+                                  style={{ height: `${bar.expenseHeight}%` }}
+                                />
+                              </div>
                             </div>
                             <span>{bar.label}</span>
                           </div>
                         ))}
+                      </div>
+                      <div className="chart-legend">
+                        <span>
+                          <i className="income-dot" />
+                          Доходы
+                        </span>
+                        <span>
+                          <i className="expense-dot" />
+                          Расходы
+                        </span>
                       </div>
                     </section>
                     <section className="panel breakdown-panel">
@@ -572,7 +868,7 @@ function BudgetApp({ user, onLogout }) {
                             </div>
                           </div>
                           <div className="breakdown-list">
-                            {summary.breakdown.slice(0, 4).map((item) => (
+                            {summary.breakdown.map((item) => (
                               <div key={item.name}>
                                 <span>
                                   <i style={{ background: item.color }} />
@@ -628,6 +924,19 @@ function BudgetApp({ user, onLogout }) {
                       placeholder="Поиск по операциям"
                     />
                   </div>
+                  <select
+                    className="category-filter"
+                    aria-label="Фильтр по категории"
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                  >
+                    <option value="">Все категории</option>
+                    {transactionCategories.map(([id, name]) => (
+                      <option value={id} key={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
                   <div className="filter-tabs">
                     <button
                       className={filter === "all" ? "selected" : ""}
@@ -829,7 +1138,10 @@ function BudgetApp({ user, onLogout }) {
         </Modal>
       )}
       {modal === "category" && (
-        <Modal title="Новая категория" onClose={() => setModal(null)}>
+        <Modal
+          title={editingCategoryId ? "Изменить категорию" : "Новая категория"}
+          onClose={() => setModal(null)}
+        >
           <form onSubmit={saveCategory}>
             {error && (
               <div className="form-error" role="alert">
@@ -881,7 +1193,52 @@ function BudgetApp({ user, onLogout }) {
               </button>
               <button className="primary-button" disabled={saving}>
                 <Check size={17} />
-                {saving ? "Сохраняем…" : "Создать"}
+                {saving
+                  ? "Сохраняем…"
+                  : editingCategoryId
+                    ? "Сохранить"
+                    : "Создать"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {modal === "budget" && (
+        <Modal
+          title={`Лимит на ${monthName(month)}`}
+          onClose={() => setModal(null)}
+        >
+          <form onSubmit={saveBudget}>
+            {error && (
+              <div className="form-error" role="alert">
+                {error}
+              </div>
+            )}
+            <label>
+              Сумма лимита, ₽
+              <input
+                type="number"
+                min="0.01"
+                max="9999999999.99"
+                step="0.01"
+                required
+                autoFocus
+                value={budgetAmount}
+                onChange={(e) => setBudgetAmount(e.target.value)}
+                placeholder="Например, 30000"
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => setModal(null)}
+              >
+                Отмена
+              </button>
+              <button className="primary-button" disabled={saving}>
+                <Check size={17} />
+                {saving ? "Сохраняем…" : "Сохранить"}
               </button>
             </div>
           </form>

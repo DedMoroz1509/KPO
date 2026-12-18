@@ -26,11 +26,12 @@ def subjects(base, head):
             base = git("merge-base", head, "origin/main")
         except subprocess.CalledProcessError:
             base = git("rev-list", "--max-parents=0", head).splitlines()[0]
-    return git("log", "--format=%s", f"{base}..{head}").splitlines()
+    # A branch sync creates a merge commit, but its individual commits still need checking.
+    return git("log", "--no-merges", "--format=%s", f"{base}..{head}").splitlines()
 
 
 def valid(subject):
-    return bool(PATTERN.fullmatch(subject)) or subject.startswith("Merge pull request #")
+    return bool(PATTERN.fullmatch(subject))
 
 
 def main():
@@ -39,6 +40,9 @@ def main():
     parser.add_argument("--base")
     parser.add_argument("--head", default="HEAD")
     args = parser.parse_args()
+    # The commit-msg hook runs before Git records the merge parents.
+    if args.message_file and Path(git("rev-parse", "--git-path", "MERGE_HEAD")).is_file():
+        return 0
     messages = (
         [args.message_file.read_text(encoding="utf-8").splitlines()[0]]
         if args.message_file

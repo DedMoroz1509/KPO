@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
@@ -12,6 +14,8 @@ class Category(models.Model):
     name = models.CharField(max_length=60)
     kind = models.CharField(max_length=7, choices=KINDS)
     color = models.CharField(max_length=7, default="#6C63FF")
+    archived = models.BooleanField(default=False)
+    default_key = models.CharField(max_length=32, null=True, blank=True)
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -25,7 +29,12 @@ class Category(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["owner", "name", "kind"], name="unique_owner_category_name_kind"
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["owner", "default_key"],
+                condition=models.Q(owner__isnull=False, default_key__isnull=False),
+                name="unique_owner_default_category",
+            ),
         ]
 
     def __str__(self):
@@ -60,3 +69,19 @@ class Transaction(models.Model):
 
     def __str__(self):
         return f"{self.category}: {self.amount}"
+
+
+class BudgetLimit(models.Model):
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="budget_limits"
+    )
+    month = models.DateField()
+    amount = models.DecimalField(
+        max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]
+    )
+
+    class Meta:
+        ordering = ["-month"]
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "month"], name="unique_owner_budget_month")
+        ]

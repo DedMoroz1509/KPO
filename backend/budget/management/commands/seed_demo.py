@@ -5,17 +5,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 
 from budget.models import Category, Transaction
-
-DEFAULTS = [
-    ("Зарплата", "income", "#30B88D"),
-    ("Подработка", "income", "#61B69D"),
-    ("Продукты", "expense", "#8B7EF5"),
-    ("Транспорт", "expense", "#FFB36B"),
-    ("Жильё", "expense", "#62A6F5"),
-    ("Покупки", "expense", "#F47E9D"),
-    ("Развлечения", "expense", "#79B7A8"),
-    ("Другое", "expense", "#A1A7B3"),
-]
+from budget.views import DEFAULT_CATEGORIES, ensure_user_categories
 
 
 class Command(BaseCommand):
@@ -25,14 +15,9 @@ class Command(BaseCommand):
         parser.add_argument("--email", help="Адрес уже зарегистрированного пользователя")
 
     def handle(self, *args, **options):
-        categories = {}
-        for name, kind, color in DEFAULTS:
-            categories[name], _ = Category.objects.get_or_create(
-                name=name, kind=kind, defaults={"color": color}
-            )
         email = options.get("email")
         if not email:
-            self.stdout.write("Категории созданы. Для примеров укажите --email после регистрации.")
+            self.stdout.write("Для примеров укажите --email после регистрации.")
             return
         user = get_user_model().objects.filter(username__iexact=email).first()
         if user is None:
@@ -40,6 +25,11 @@ class Command(BaseCommand):
         if Transaction.objects.filter(owner=user).exists():
             self.stdout.write("У пользователя уже есть операции; примеры не добавлены.")
             return
+        ensure_user_categories(user)
+        categories = {
+            name: Category.objects.get(owner=user, default_key=key)
+            for key, name, _, _ in DEFAULT_CATEGORIES
+        }
         today = date.today()
         examples = [
             ("Зарплата", "85000", 1, "Основная работа"),

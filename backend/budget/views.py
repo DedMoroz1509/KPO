@@ -8,23 +8,23 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from .domain import parse_positive_amount
-from .models import Category, Transaction
+from .models import BudgetLimit, Category, Transaction
 
 DEFAULT_CATEGORIES = [
-    ("Зарплата", "income", "#30B88D"),
-    ("Подработка", "income", "#61B69D"),
-    ("Продукты", "expense", "#8B7EF5"),
-    ("Транспорт", "expense", "#FFB36B"),
-    ("Жильё", "expense", "#62A6F5"),
-    ("Покупки", "expense", "#F47E9D"),
-    ("Развлечения", "expense", "#79B7A8"),
-    ("Другое", "expense", "#A1A7B3"),
+    ("salary", "Зарплата", "income", "#30B88D"),
+    ("side_job", "Подработка", "income", "#61B69D"),
+    ("groceries", "Продукты", "expense", "#8B7EF5"),
+    ("transport", "Транспорт", "expense", "#FFB36B"),
+    ("housing", "Жильё", "expense", "#62A6F5"),
+    ("shopping", "Покупки", "expense", "#F47E9D"),
+    ("leisure", "Развлечения", "expense", "#79B7A8"),
+    ("other", "Другое", "expense", "#A1A7B3"),
 ]
 
 
@@ -54,13 +54,63 @@ def user_json(user):
     return {"id": user.id, "name": user.first_name or user.email, "email": user.email}
 
 
-def ensure_categories():
-    for name, kind, color in DEFAULT_CATEGORIES:
-        Category.objects.get_or_create(owner=None, name=name, kind=kind, defaults={"color": color})
+def ensure_user_categories(user):
+    """Give each account editable defaults and adopt its old shared-category entries."""
+    with transaction.atomic():
+        for key, name, kind, color in DEFAULT_CATEGORIES:
+            personal = Category.objects.filter(owner=user, default_key=key).first()
+            if personal is None:
+                personal = Category.objects.filter(owner=user, name=name, kind=kind).first()
+                if personal is None:
+                    personal = Category.objects.create(
+                        owner=user, default_key=key, name=name, kind=kind, color=color
+                    )
+                else:
+                    personal.default_key = key
+                    personal.save(update_fields=["default_key"])
+            shared = Category.objects.filter(owner__isnull=True, name=name, kind=kind).first()
+            if shared is not None:
+                Transaction.objects.filter(owner=user, category=shared).update(category=personal)
 
 
 def category_json(item):
     return {"id": item.id, "name": item.name, "kind": item.kind, "color": item.color}
+
+
+def category_values(data, current=None):
+    name = str(data.get("name", current.name if current else "")).strip()
+    kind = data.get("kind", current.kind if current else None)
+    color = str(data.get("color", current.color if current else "#6C63FF"))
+    if not name or len(name) > 60 or kind not in (Category.INCOME, Category.EXPENSE):
+        raise ValueError("Укажите название до 60 символов и тип категории.")
+    if (
+        len(color) != 7
+        or color[0] != "#"
+        or any(c not in "0123456789abcdefABCDEF" for c in color[1:])
+    ):
+        raise ValueError("Некорректный цвет категории.")
+    return name, kind, color
+
+
+def parse_month(value):
+    if not isinstance(value, str) or len(value) != 7 or value[4] != "-":
+        raise ValueError("Месяц должен быть в формате ГГГГ-ММ.")
+    try:
+        result = date(int(value[:4]), int(value[5:]), 1)
+    except ValueError as exc:
+        raise ValueError("Месяц должен быть в формате ГГГГ-ММ.") from exc
+    if result.strftime("%Y-%m") != value:
+        raise ValueError("Месяц должен быть в формате ГГГГ-ММ.")
+    return result
+
+
+def conflicting_category(user, name, kind, exclude=None):
+    names = (
+        Category.objects.filter(owner=user, kind=kind)
+        .exclude(pk=exclude)
+        .values_list("name", flat=True)
+    )
+    return any(existing.casefold() == name.casefold() for existing in names)
 
 
 def transaction_json(item, is_reversed=False):
@@ -113,7 +163,7 @@ def register(request):
     except ValidationError as exc:
         return error(" ".join(exc.messages))
     user = User.objects.create_user(username=email, email=email, first_name=name, password=password)
-    ensure_categories()
+    ensure_user_categories(user)
     login(request, user)
     return JsonResponse({"user": user_json(user)}, status=201)
 
@@ -149,34 +199,96 @@ def me(request):
 
 
 @only_authenticated
-def categories(request):
+def profile(request):
     if request.method == "GET":
-        ensure_categories()
-        items = Category.objects.filter(Q(owner__isnull=True) | Q(owner=request.user))
+        return JsonResponse({"user": user_json(request.user)})
+    if request.method != "PATCH":
+        return HttpResponseNotAllowed(["GET", "PATCH"])
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    name = str(data.get("name", "")).strip()
+    email = str(data.get("email", "")).strip().lower()
+    if not name or len(name) > 60 or len(email) > 150:
+        return error("Укажите имя до 60 символов и адрес почты.")
+    try:
+        validate_email(email)
+    except ValidationError:
+        return error("Укажите корректный адрес почты.")
+    User = get_user_model()
+    if User.objects.filter(username__iexact=email).exclude(pk=request.user.pk).exists():
+        return error("Аккаунт с таким адресом уже существует.", 409)
+    request.user.first_name = name
+    request.user.email = email
+    request.user.username = email
+    try:
+        with transaction.atomic():
+            request.user.save(update_fields=["first_name", "email", "username"])
+    except IntegrityError:
+        return error("Аккаунт с таким адресом уже существует.", 409)
+    return JsonResponse({"user": user_json(request.user)})
+
+
+@only_authenticated
+def categories(request):
+    ensure_user_categories(request.user)
+    if request.method == "GET":
+        items = Category.objects.filter(owner=request.user, archived=False)
         return JsonResponse({"categories": [category_json(item) for item in items]})
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
     data = payload(request)
     if data is None:
         return error("Некорректный JSON.")
-    name = str(data.get("name", "")).strip()
-    kind = data.get("kind")
-    color = str(data.get("color", "#6C63FF"))
-    if not name or len(name) > 60 or kind not in (Category.INCOME, Category.EXPENSE):
-        return error("Укажите название до 60 символов и тип категории.")
-    if (
-        len(color) != 7
-        or color[0] != "#"
-        or any(c not in "0123456789abcdefABCDEF" for c in color[1:])
-    ):
-        return error("Некорректный цвет категории.")
-    existing_names = Category.objects.filter(
-        Q(owner__isnull=True) | Q(owner=request.user), kind=kind
-    ).values_list("name", flat=True)
-    if any(existing.casefold() == name.casefold() for existing in existing_names):
+    try:
+        name, kind, color = category_values(data)
+    except ValueError as exc:
+        return error(str(exc))
+    if conflicting_category(request.user, name, kind):
+        archived = next(
+            (
+                item
+                for item in Category.objects.filter(owner=request.user, kind=kind, archived=True)
+                if item.name.casefold() == name.casefold()
+            ),
+            None,
+        )
+        if archived is not None:
+            archived.archived = False
+            archived.name = name
+            archived.color = color
+            archived.save(update_fields=["archived", "name", "color"])
+            return JsonResponse({"category": category_json(archived)}, status=201)
         return error("Такая категория уже существует.")
     item = Category.objects.create(owner=request.user, name=name, kind=kind, color=color)
     return JsonResponse({"category": category_json(item)}, status=201)
+
+
+@only_authenticated
+def category_detail(request, pk):
+    if request.method not in ("PATCH", "DELETE"):
+        return HttpResponseNotAllowed(["PATCH", "DELETE"])
+    item = Category.objects.filter(pk=pk, owner=request.user, archived=False).first()
+    if item is None:
+        return error("Категория не найдена.", 404)
+    if request.method == "DELETE":
+        item.archived = True
+        item.save(update_fields=["archived"])
+        return JsonResponse({"deleted": True})
+    data = payload(request)
+    if data is None:
+        return error("Некорректный JSON.")
+    try:
+        name, kind, color = category_values(data, item)
+    except ValueError as exc:
+        return error(str(exc))
+    if kind != item.kind and Transaction.objects.filter(category=item).exists():
+        return error("Тип категории с операциями менять нельзя.", 409)
+    if conflicting_category(request.user, name, kind, exclude=item.pk):
+        return error("Такая категория уже существует.")
+    item.name, item.kind, item.color = name, kind, color
+    item.save(update_fields=["name", "kind", "color"])
+    return JsonResponse({"category": category_json(item)})
 
 
 @only_authenticated
@@ -191,14 +303,12 @@ def transactions(request):
             except (ValueError, TypeError):
                 return error("Месяц должен быть в формате ГГГГ-ММ.")
             items = items.filter(occurred_on__year=year, occurred_on__month=number)
-        page = list(items[:500])
-        reversed_ids = set(
-            Transaction.objects.filter(
-                owner=request.user, reverses_id__in=[item.id for item in page]
-            ).values_list("reverses_id", flat=True)
-        )
+        # The monthly chart and history must cover the same entries as the summary.
+        corrections = Transaction.objects.filter(owner=request.user, reverses_id=OuterRef("pk"))
+        items = items.annotate(is_reversed=Exists(corrections))
+        page = items if month else items[:500]
         return JsonResponse(
-            {"transactions": [transaction_json(item, item.id in reversed_ids) for item in page]}
+            {"transactions": [transaction_json(item, item.is_reversed) for item in page]}
         )
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
@@ -207,7 +317,9 @@ def transactions(request):
         return error("Некорректный JSON.")
     try:
         category = Category.objects.get(
-            Q(owner__isnull=True) | Q(owner=request.user), pk=data.get("category_id")
+            Q(owner__isnull=True) | Q(owner=request.user),
+            pk=data.get("category_id"),
+            archived=False,
         )
         amount = parse_positive_amount(data.get("amount"))
         occurred_on = date.fromisoformat(str(data.get("occurred_on", "")))
@@ -260,37 +372,73 @@ def reverse_transaction(request, pk):
 
 
 @only_authenticated
+def budget_limit(request):
+    if request.method not in ("GET", "PUT", "DELETE"):
+        return HttpResponseNotAllowed(["GET", "PUT", "DELETE"])
+    data = payload(request) if request.method == "PUT" else None
+    if request.method == "PUT" and data is None:
+        return error("Некорректный JSON.")
+    try:
+        month = parse_month(data.get("month") if data is not None else request.GET.get("month", ""))
+    except ValueError as exc:
+        return error(str(exc))
+    if request.method == "GET":
+        limit = BudgetLimit.objects.filter(owner=request.user, month=month).first()
+        return JsonResponse(
+            {"month": month.strftime("%Y-%m"), "amount": str(limit.amount) if limit else None}
+        )
+    if request.method == "DELETE":
+        BudgetLimit.objects.filter(owner=request.user, month=month).delete()
+        return JsonResponse({"deleted": True})
+    try:
+        amount = parse_positive_amount(data.get("amount"))
+    except (ValueError, TypeError):
+        return error("Укажите положительный лимит с точностью до копеек.")
+    BudgetLimit.objects.update_or_create(
+        owner=request.user, month=month, defaults={"amount": amount}
+    )
+    return JsonResponse({"month": month.strftime("%Y-%m"), "amount": str(amount)})
+
+
+@only_authenticated
 def summary(request):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
     month = request.GET.get("month", date.today().strftime("%Y-%m"))
     try:
-        year, number = map(int, month.split("-"))
-        date(year, number, 1)
-    except (ValueError, TypeError):
-        return error("Месяц должен быть в формате ГГГГ-ММ.")
+        month_date = parse_month(month)
+    except ValueError as exc:
+        return error(str(exc))
     items = Transaction.objects.filter(
-        owner=request.user, occurred_on__year=year, occurred_on__month=number
+        owner=request.user, occurred_on__year=month_date.year, occurred_on__month=month_date.month
     )
-    income = items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
+    active_items = items.filter(reverses__isnull=True, reversal__isnull=True)
+    income = active_items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
-    expense = items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
+    expense = active_items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
     breakdown = list(
-        items.filter(category__kind=Category.EXPENSE)
+        active_items.filter(category__kind=Category.EXPENSE)
         .values("category__name", "category__color")
         .annotate(total=Sum("amount"))
         .order_by("-total")
     )
-    all_items = Transaction.objects.filter(owner=request.user, occurred_on__lte=date.today())
+    all_items = Transaction.objects.filter(
+        owner=request.user,
+        occurred_on__lte=date.today(),
+        reverses__isnull=True,
+        reversal__isnull=True,
+    )
     all_income = all_items.filter(category__kind=Category.INCOME).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
     all_expense = all_items.filter(category__kind=Category.EXPENSE).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
+    limit = BudgetLimit.objects.filter(owner=request.user, month=month_date).first()
+    budget_spent = expense
     return JsonResponse(
         {
             "month": month,
@@ -298,6 +446,9 @@ def summary(request):
             "expense": str(expense),
             "balance": str(income - expense),
             "current_balance": str(all_income - all_expense),
+            "budget_limit": str(limit.amount) if limit else None,
+            "budget_spent": str(budget_spent),
+            "budget_remaining": str(limit.amount - budget_spent) if limit else None,
             "count": items.count(),
             "breakdown": [
                 {
